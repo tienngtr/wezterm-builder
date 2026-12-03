@@ -80,6 +80,7 @@ jobs:
   build:
     needs: plan
     strategy:
+      fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-24.04
