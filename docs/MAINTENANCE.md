@@ -91,9 +91,12 @@ Run locally (Docker or Podman): `DOCKER=podman tests/run.sh e2e-native <dir-with
   targets the packaged artifacts instead.
 * Arch builds use the current Arch toolchain (`rust` from the repos), Ubuntu
   uses rustup stable; both are recorded in `buildinfo-*.json`.
-* libssh2/openssl-for-ssh2 etc. use upstream's default (mostly vendored) crates
-  to minimise Arch ABI exposure; only system libraries detected in the
-  binaries are declared as dependencies.
+* Build features are upstream defaults (vendored fonts, bundled libssh2/zstd),
+  plus `distro-defaults` (no update check) on Arch. Runtime dependencies are
+  generated from the binaries' `NEEDED` entries (Arch: owning packages; Ubuntu:
+  `dpkg-shlibdeps`) plus dlopen'ed/implicit ones (`libglvnd`, `wayland`,
+  `ttf-font`). `libgit2` (soname bumps on upgrades) and `openssl` are the most
+  likely sources of Arch ABI breaks; that is what the weekly check catches.
 * No build cache: builds are rare and a cold Arch build fits comfortably in the
   job timeout.
 * GitHub disables scheduled workflows after 60 days without repository
@@ -101,6 +104,10 @@ Run locally (Docker or Podman): `DOCKER=podman tests/run.sh e2e-native <dir-with
   stops working, re-enable it in the Actions tab).
 
 ## Known limitations
+
+* Upstream quirks at the pinned revision: `wezterm-gui --version` prints a
+  placeholder (use `wezterm --version`); `wezterm cli` ignores
+  `unix_domains.proxy_command` (see README for the socat bridge).
 
 * x86-64 only. Windows is not built; adding it means a `windows` entry in the
   build matrix running upstream's `ci/deploy.sh`-style packaging (zip +

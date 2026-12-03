@@ -10,7 +10,7 @@
 phase=${1:-root}
 
 user() {
-  local remote cli pane spid gpid log found p gsock
+  local remote cli pane spid gpid log found p gsock sock
   remote=$(cat /shared/remote-wezterm)
   mkdir -p ~/.ssh ~/.config/wezterm
   cp /shared/id_ed25519 ~/.ssh/; chmod 600 ~/.ssh/id_ed25519
@@ -21,14 +21,20 @@ user() {
 local wezterm = require 'wezterm'
 return {
   check_for_updates = false,
-  -- CLI access to the remote mux server through ssh
-  unix_domains = { { name = 'e2e', proxy_command = { 'ssh', '-T', 'srv', '$remote', 'cli', '--prefer-mux', 'proxy' } } },
   -- what the GUI uses: an SSH domain with WezTerm multiplexing
   ssh_domains = { { name = 'srv', remote_address = 'srv', username = 'tester',
                     remote_wezterm_path = '$remote', multiplexing = 'WezTerm' } },
 }
 EOF
-  cli="wezterm cli --prefer-mux"
+  # Headless CLI access to the remote session: a local socket bridged to
+  # `wezterm cli proxy` on the server over ssh (the same stdio proxy the GUI's
+  # SSH domain uses). `wezterm cli` ignores unix_domains.proxy_command because it
+  # connects before loading the config, hence socat.
+  sock=$XDG_RUNTIME_DIR/remote.sock
+  socat UNIX-LISTEN:"$sock",fork EXEC:"ssh -T srv $remote cli --prefer-mux proxy" &
+  wait_until 10 test -S "$sock" || fail "socat bridge did not start"
+  export WEZTERM_UNIX_SOCKET=$sock
+  cli="wezterm cli --no-auto-start"
 
   # 1. version compatibility
   local lv rv
@@ -41,7 +47,10 @@ EOF
   pane=$(mux_spawn_and_run "$cli")
   spid=$(pane_pid "$cli" "$pane")
   [[ -n $spid ]] || fail "could not read remote shell pid"
-  ssh srv "cat /proc/$spid/comm" | grep -q bash || fail "pane shell $spid not running on the server"
+  if ! ssh srv "cat /proc/$spid/comm" | grep -q bash; then
+    ssh srv "ps -ef" >&2; $cli get-text --pane-id "$pane" >&2; $cli list >&2
+    fail "pane shell $spid not running on the server"
+  fi
   pass "remote pane $pane runs shell pid $spid on the server"
 
   # 3. disconnected (each cli invocation was its own connection): still alive
@@ -60,7 +69,7 @@ EOF
   Xvfb :99 -screen 0 1280x800x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
   wait_until 20 test -e /tmp/.X11-unix/X99 || fail "Xvfb did not start"
   log=/tmp/gui-connect.log
-  DISPLAY=:99 WEZTERM_LOG=info wezterm connect srv >"$log" 2>&1 &
+  DISPLAY=:99 WEZTERM_LOG=info env -u WEZTERM_UNIX_SOCKET wezterm connect srv >"$log" 2>&1 &
   gpid=$!
   found=""
   for _ in $(seq 60); do
@@ -69,14 +78,12 @@ EOF
     # Talk to the GUI's own mux (not the proxy domain) through its socket.
     gsock=$(ls "$XDG_RUNTIME_DIR"/wezterm/gui-sock-* 2>/dev/null | head -n1)
     [[ -n $gsock ]] || continue
-    export WEZTERM_UNIX_SOCKET=$gsock
-    for p in $(wezterm cli list --format json 2>/dev/null | sed -n 's/.*"pane_id": *\([0-9]*\).*/\1/p'); do
-      if wezterm cli get-text --pane-id "$p" 2>/dev/null | grep -q "RECONNECT PID=$spid"; then found=$p; break 2; fi
+    for p in $(WEZTERM_UNIX_SOCKET=$gsock wezterm cli list --format json 2>/dev/null | sed -n 's/.*"pane_id": *\([0-9]*\).*/\1/p'); do
+      if WEZTERM_UNIX_SOCKET=$gsock wezterm cli get-text --pane-id "$p" 2>/dev/null | grep -q "RECONNECT PID=$spid"; then found=$p; break 2; fi
     done
   done
   [[ -n $found ]] || { cat "$log" >&2; fail "GUI did not attach the existing remote pane"; }
-  wezterm cli send-text --pane-id "$found" --no-paste $'echo VIA_GUI PID=$$\n'
-  unset WEZTERM_UNIX_SOCKET
+  WEZTERM_UNIX_SOCKET=$gsock wezterm cli send-text --pane-id "$found" --no-paste $'echo VIA_GUI PID=$$\n'
   wait_until 20 pane_has "$pane" "VIA_GUI PID=$spid" $cli || { cat "$log" >&2; fail "input via GUI did not reach the remote shell"; }
   pass "GUI attached remote pane (local id $found) over SSH and drove the same shell"
   kill "$gpid"; wait "$gpid" 2>/dev/null || true
@@ -89,7 +96,7 @@ EOF
 
 if [[ $phase == user ]]; then user; exit 0; fi
 
-setup_arch openssh xorg-server-xvfb mesa procps-ng
+setup_arch openssh socat xorg-server-xvfb mesa procps-ng
 install_pkgs pacman -U --noconfirm "$(ls "$ASSETS"/wezterm-pinned-*-x86_64.pkg.tar.zst)"
 make_tester
 as_tester bash /work/tests/in/e2e-client.sh user

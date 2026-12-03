@@ -93,7 +93,8 @@ case $platform in
         [[ -n $p ]] || die "cannot resolve $so"
         pacman -Qqo "$p"
       done
-      printf '%s\n' libglvnd wayland fontconfig hicolor-icon-theme
+      # fontconfig needs at least one system font even though fonts are built in.
+      printf '%s\n' libglvnd wayland fontconfig hicolor-icon-theme ttf-font
     )
     deps=$(echo "$deps" | sort -u | tr '\n' ' ')
     ;;

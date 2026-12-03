@@ -91,6 +91,9 @@ check_binaries() {
       fi
       fail "$f --version failed: $out"
     fi
+    # Upstream wezterm-gui --version prints a placeholder ("someone forgot to
+    # call assign_version_info"); its version is checked via `wezterm --version`.
+    [[ $(basename "$f") == wezterm-gui ]] && continue
     [[ $out == *"$EXPECTED_VERSION"* ]] || fail "$f reports '$out', expected $EXPECTED_VERSION"
   done
   pass "binaries resolve and report $EXPECTED_VERSION: $*"
@@ -124,9 +127,10 @@ gui_smoke() {
   kill -0 "$pid" 2>/dev/null || { cat "$log" >&2; fail "wezterm-gui exited"; }
   # The CLI reaches the running GUI through its socket.
   wait_until 20 compgen -G "$XDG_RUNTIME_DIR/wezterm/gui-sock-*" || { cat "$log" >&2; fail "no GUI socket"; }
-  WEZTERM_UNIX_SOCKET=$(compgen -G "$XDG_RUNTIME_DIR/wezterm/gui-sock-*" | head -n1) wezterm cli list \
-    || { cat "$log" >&2; fail "wezterm cli cannot reach the GUI"; }
-  grep -E "panic|ERROR" "$log" >&2 && fail "errors in GUI log"
+  gui_has_pane() { WEZTERM_UNIX_SOCKET=$(compgen -G "$XDG_RUNTIME_DIR/wezterm/gui-sock-*" | head -n1) wezterm cli list | grep -q sleep; }
+  wait_until 20 gui_has_pane || { cat "$log" >&2; fail "GUI pane not visible through the CLI"; }
+  # Xvfb has no window manager; that one error is expected.
+  grep -E "panic|ERROR" "$log" | grep -v "window manager name" >&2 && fail "errors in GUI log"
   grep -iE "opengl|egl|renderer|front.?end" "$log" | head -n5 || true
   kill "$pid"; wait "$pid" 2>/dev/null || true
   pkill -x Xvfb || true

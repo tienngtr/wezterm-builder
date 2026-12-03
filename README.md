@@ -58,8 +58,9 @@ Native packages declare them (generated from the binaries' linked libraries).
 For rootless bundles install them yourself; the exact list is in the bundle's
 `BUNDLE` file (`DEPENDS=`) and README:
 
-* Arch: `fontconfig freetype2? libx11 libxcb libxkbcommon libxkbcommon-x11 wayland libglvnd openssl xcb-util-*  zlib …` — see `DEPENDS`. All are in a normal Arch desktop install. A GPU driver / Mesa is needed for the GUI.
-* Ubuntu 24.04: only base libraries (`libc6`, `libgcc-s1`, `libssl3t64`, `zlib1g`, …). Recommended: `openssh-server`, `ncurses-term` (system `wezterm` terminfo).
+* Arch: `fontconfig glibc hicolor-icon-theme libgcc libgit2 libglvnd libx11 libxcb libxkbcommon libxkbcommon-x11 openssl ttf-font wayland xcb-util xcb-util-image zlib`
+  (`ttf-font` = any font package, e.g. `ttf-dejavu`; fontconfig needs at least one system font). Mesa or a GPU driver is needed for the GUI.
+* Ubuntu 24.04: only base libraries: `libc6 libgcc-s1 libssl3t64 zlib1g`. Recommended: `openssh-server`, `ncurses-term` (system `wezterm` terminfo).
 
 Fonts (JetBrains Mono, Nerd Font symbols, Noto emoji, Roboto) are compiled into
 `wezterm-gui`, so no font packages are required.
@@ -91,13 +92,16 @@ starts `wezterm-mux-server` on the server; closing the window or losing the
 network leaves it (and every shell / coding agent in it) running, and
 `wezterm connect server` re-attaches to the same tabs.
 
-Headless/scripted access to the remote session (e.g. from a script or agent)
-works through a unix domain with a proxy command:
+Headless/scripted access to the remote session (scripts, coding agents) uses
+the same `wezterm cli proxy` the GUI uses, bridged to a local socket
+(`wezterm cli` ignores `unix_domains.proxy_command`, because it connects
+before reading the config):
 
-```lua
-config.unix_domains = { { name = 'server-cli',
-  proxy_command = { 'ssh', '-T', 'server.example.com', '/home/me/.local/bin/wezterm', 'cli', '--prefer-mux', 'proxy' } } }
--- then: wezterm cli --prefer-mux list / spawn / send-text / get-text
+```sh
+socat UNIX-LISTEN:$XDG_RUNTIME_DIR/server.sock,fork \
+  EXEC:"ssh -T server.example.com /home/me/.local/bin/wezterm cli --prefer-mux proxy" &
+export WEZTERM_UNIX_SOCKET=$XDG_RUNTIME_DIR/server.sock
+wezterm cli list; wezterm cli spawn --new-window; wezterm cli get-text --pane-id 0
 ```
 
 If the server uses `KillUserProcesses=yes` in logind, run `loginctl enable-linger $USER`
