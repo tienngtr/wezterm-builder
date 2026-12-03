@@ -3,3 +3,4 @@ out/
 dist/
 built/
 assets/
+__pycache__/
