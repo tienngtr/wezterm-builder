@@ -1,0 +1,31 @@
+# Packages prebuilt binaries from the staging tree produced by scripts/build.sh.
+# Driven by scripts/package-arch.sh, which exports the WZ_* variables.
+pkgname=wezterm-pinned
+pkgver=${WZ_PKGVER}
+pkgrel=${WZ_PKGREL}
+pkgdesc='WezTerm GPU-accelerated terminal emulator and multiplexer (pinned upstream revision)'
+arch=('x86_64')
+url='https://github.com/wezterm/wezterm'
+license=('MIT')
+# shellcheck disable=SC2206
+depends=(${WZ_DEPENDS})
+optdepends=('ttf-nerd-fonts-symbols-mono: system Nerd Font symbols (a copy is built in)')
+provides=('wezterm')
+conflicts=('wezterm' 'wezterm-git' 'wezterm-nightly-bin' 'wezterm-bin')
+# Binaries are already stripped by the build; no debug package.
+options=('!strip' '!debug')
+
+package() {
+  local s=${WZ_STAGE}
+  install -d "$pkgdir/usr"
+  cp -a "$s/bin" "$pkgdir/usr/bin"
+  install -d "$pkgdir/usr/share"
+  for d in applications icons metainfo bash-completion zsh fish; do
+    cp -a "$s/share/$d" "$pkgdir/usr/share/$d"
+  done
+  # Terminfo is shipped by ncurses (part of base); avoid a file conflict.
+  install -Dm644 "$s/share/wezterm/shell-integration/wezterm.sh" "$pkgdir/etc/profile.d/wezterm.sh"
+  install -d "$pkgdir/usr/share/licenses" "$pkgdir/usr/share/doc"
+  cp -a "$s/share/licenses/wezterm" "$pkgdir/usr/share/licenses/$pkgname"
+  cp -a "$s/share/doc/wezterm-pinned" "$pkgdir/usr/share/doc/$pkgname"
+}

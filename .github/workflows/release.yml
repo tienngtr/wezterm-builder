@@ -1,0 +1,194 @@
+name: release
+run-name: "release: ${{ inputs.platforms }} (${{ inputs.reason }})"
+
+# Builds the selected platforms from the pinned upstream revision, reuses the
+# other platform's assets from the latest release, validates the complete set
+# together and publishes it as one new release. Nothing is published unless
+# every test passes.
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to rebuild (others are reused from the latest release)
+        type: choice
+        options: [all, arch, ubuntu]
+        default: all
+      upstream_ref:
+        description: "Full builds only: upstream branch, tag or SHA to build and pin (empty = upstream.env)"
+        type: string
+        default: ""
+      reason:
+        description: Reason recorded in the release notes and manifest
+        type: string
+        default: manual
+      publish:
+        description: Publish a release after the tests pass (unchecked = build and test only)
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      platforms: { type: string, default: all }
+      upstream_ref: { type: string, default: "" }
+      reason: { type: string, default: automated }
+      publish: { type: boolean, default: true }
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      upstream_commit: ${{ steps.plan.outputs.upstream_commit }}
+      upstream_version: ${{ steps.plan.outputs.upstream_version }}
+      arch_rev: ${{ steps.plan.outputs.arch_rev }}
+      ubuntu_rev: ${{ steps.plan.outputs.ubuntu_rev }}
+      tag: ${{ steps.plan.outputs.tag }}
+      base_tag: ${{ steps.plan.outputs.base_tag }}
+      pin_changed: ${{ steps.plan.outputs.pin_changed }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORMS: ${{ inputs.platforms }}
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+        run: python3 scripts/release.py plan
+      - id: matrix
+        env:
+          BUILD_ARCH: ${{ steps.plan.outputs.build_arch }}
+          BUILD_UBUNTU: ${{ steps.plan.outputs.build_ubuntu }}
+        run: |
+          m='[]'
+          [[ $BUILD_ARCH == true ]] && m=$(jq -c '. + [{"platform":"arch","image":"archlinux:latest"}]' <<<"$m")
+          [[ $BUILD_UBUNTU == true ]] && m=$(jq -c '. + [{"platform":"ubuntu","image":"ubuntu:24.04"}]' <<<"$m")
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
+      - name: Summary
+        run: |
+          {
+            echo "### Release plan"
+            echo "- upstream: \`${{ steps.plan.outputs.upstream_version }}\` (${{ steps.plan.outputs.upstream_commit }})"
+            echo "- tag: \`${{ steps.plan.outputs.tag }}\` (base: \`${{ steps.plan.outputs.base_tag || 'none' }}\`)"
+            echo "- rebuilding: arch=${{ steps.plan.outputs.build_arch }} ubuntu=${{ steps.plan.outputs.build_ubuntu }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: plan
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install git
+        run: |
+          if command -v pacman >/dev/null; then
+            pacman -Sy --noconfirm --needed git
+          else
+            apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q git ca-certificates
+          fi
+      - uses: actions/checkout@v7
+      - name: Fetch upstream source
+        run: bash scripts/fetch-source.sh "${{ needs.plan.outputs.upstream_commit }}" "$RUNNER_TEMP/src"
+      - name: Build and package
+        env:
+          ARCH_REV: ${{ needs.plan.outputs.arch_rev }}
+          UBUNTU_REV: ${{ needs.plan.outputs.ubuntu_rev }}
+          BUILD_IMAGE: ${{ matrix.image }}
+        run: bash scripts/build.sh "${{ matrix.platform }}" "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-${{ matrix.platform }}
+          path: ${{ runner.temp }}/out/packages/*
+          if-no-files-found: error
+          retention-days: 14
+
+  assemble:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pkg-*
+          path: built
+      - name: Assemble release set
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          BASE_TAG: ${{ needs.plan.outputs.base_tag }}
+          UPSTREAM_COMMIT: ${{ needs.plan.outputs.upstream_commit }}
+          UPSTREAM_VERSION: ${{ needs.plan.outputs.upstream_version }}
+          REASON: ${{ inputs.reason }}
+        run: python3 scripts/release.py assemble built dist/assets
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-set
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  test:
+    needs: assemble
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [arch-native, arch-portable, ubuntu-native, ubuntu-portable, e2e-native, e2e-portable]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-set
+          path: dist
+      - run: bash tests/run.sh ${{ matrix.suite }} dist/assets
+
+  publish:
+    needs: [plan, test]
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-set
+          path: dist
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/assets/*
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          . scripts/lib.sh
+          if gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null | grep -q true; then
+            gh release delete "$TAG" --yes   # leftover draft from an interrupted run
+          fi
+          retry 3 gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+            --title "WezTerm $TAG" --notes-file dist/notes.md
+          retry 3 gh release upload "$TAG" --clobber dist/assets/*
+          retry 3 gh release edit "$TAG" --draft=false --latest
+          echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record the new upstream pin
+        if: needs.plan.outputs.pin_changed == 'true' && inputs.platforms == 'all'
+        env:
+          COMMIT: ${{ needs.plan.outputs.upstream_commit }}
+        run: |
+          sed -i "s/^UPSTREAM_COMMIT=.*/UPSTREAM_COMMIT=$COMMIT/" upstream.env
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Pin upstream to $COMMIT (released as ${{ needs.plan.outputs.tag }})"
+          git pull --rebase -q origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"

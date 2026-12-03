@@ -1,0 +1,75 @@
+name: arch-compat
+run-name: "arch compatibility check${{ inputs.force_rebuild && ' (forced rebuild)' || '' }}"
+
+# Weekly: test the published Arch packages (native + portable, plus SSH e2e
+# against the published Ubuntu server) on a fully updated Arch Linux. Only a
+# confirmed dependency/ABI incompatibility triggers an Arch-only rebuild, which
+# keeps the published upstream revision.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: Rebuild and publish the Arch packages regardless of the result
+        type: boolean
+        default: false
+
+concurrency:
+  group: arch-compat
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write   # keep this scheduled workflow enabled (60-day inactivity rule)
+    outputs:
+      verdict: ${{ steps.check.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . scripts/lib.sh
+          tag=$(retry 4 gh release view --json tagName --jq .tagName)
+          echo "Checking release $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          retry 4 gh release download "$tag" -D assets
+          (cd assets && sha256sum -c SHA256SUMS)
+      - id: check
+        run: bash tests/compat.sh assets
+      - name: Report
+        env:
+          VERDICT: ${{ steps.check.outputs.verdict }}
+        run: |
+          echo "### Verdict: $VERDICT" >> "$GITHUB_STEP_SUMMARY"
+          case $VERDICT in
+            compatible) ;;
+            incompatible) echo "Dependency/ABI incompatibility confirmed; rebuilding Arch packages." >> "$GITHUB_STEP_SUMMARY" ;;
+            inconclusive) echo "::warning::Inconclusive (network/mirror problems); no rebuild. Retried next week." ;;
+            *) echo "::error::Tests failed without evidence of a dependency/ABI change; needs investigation."; exit 1 ;;
+          esac
+      - name: Keep the schedule enabled
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/arch-compat.yml/enable" || true
+
+  rebuild:
+    needs: check
+    if: always() && (needs.check.outputs.verdict == 'incompatible' || inputs.force_rebuild)
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release.yml
+    with:
+      platforms: arch
+      reason: ${{ needs.check.outputs.verdict == 'incompatible' && 'Arch dependency/ABI incompatibility detected by the weekly check' || 'forced Arch rebuild' }}
+      publish: true

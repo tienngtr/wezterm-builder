@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# wezterm-portable: rootless install manager for wezterm-pinned portable bundles.
+#
+# Layout (no root required, nothing outside $HOME is touched):
+#   $ROOT/versions/<id>/   one directory per installed bundle
+#   $ROOT/current          symlink -> versions/<id> (switched atomically)
+#   $ROOT/previous         id of the previously active version (for rollback)
+#   $BIN/wezterm...        symlinks -> $ROOT/current/bin/...
+#
+# Running processes (e.g. wezterm-mux-server and the shells it manages) are
+# never signalled: they keep running from their own version directory, which
+# is never deleted while a process is executing from it (unless forced).
+set -euo pipefail
+
+ROOT=$(realpath -m "${WEZTERM_PORTABLE_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/wezterm-portable}")
+BIN=${WEZTERM_PORTABLE_BIN:-$HOME/.local/bin}
+KEEP=${WEZTERM_PORTABLE_KEEP:-3}
+DATA=${XDG_DATA_HOME:-$HOME/.local/share}
+SELF_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+
+TMPS=()
+cleanup() { local t; for t in "${TMPS[@]}"; do rm -rf "$t"; done; }
+trap cleanup EXIT
+
+msg() { printf 'wezterm-portable: %s\n' "$*" >&2; }
+die() { msg "error: $*"; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: wezterm-portable <command> [args]
+
+  install [BUNDLE.tar.xz|DIR]  Install a bundle and make it active
+                               (default: the bundle containing this script)
+  fetch [TAG]                  Download this platform's bundle from the GitHub
+                               release (default: latest), verify its SHA-256
+                               checksum, install and activate it
+  list                         List installed versions (* = active)
+  status                       Show the active version and running processes
+  use VERSION                  Activate an installed version
+  rollback                     Re-activate the previously active version
+  remove VERSION [--force]     Delete an inactive version
+  uninstall [--force]          Remove all versions, links and integration
+
+Environment: WEZTERM_PORTABLE_ROOT, WEZTERM_PORTABLE_BIN (default ~/.local/bin),
+WEZTERM_PORTABLE_KEEP (versions kept after install, default 3).
+Installing, switching or removing never stops running wezterm processes.
+EOF
+}
+
+meta() { sed -n "s/^$2=//p" "$1/BUNDLE"; }
+current_id() { [[ -L $ROOT/current ]] && basename "$(readlink "$ROOT/current")" || true; }
+
+# PIDs of this user's processes executing a binary from the given version dir.
+pids_using() {
+  local dir=$1 p exe
+  for p in /proc/[0-9]*; do
+    exe=$(readlink "$p/exe" 2>/dev/null) || continue
+    case $exe in "$dir"/*) echo "${p#/proc/}" ;; esac
+  done
+}
+
+link() { # link <target> <linkname>: create/replace a symlink we own
+  local target=$1 name=$2
+  if [[ -e $name || -L $name ]] && ! is_ours "$name"; then
+    msg "not overwriting existing $name"; return 0
+  fi
+  mkdir -p "$(dirname "$name")"
+  ln -sfn "$target" "$name"
+}
+is_ours() { [[ -L $1 ]] && [[ $(readlink "$1") == "$ROOT"/* ]]; }
+unlink_ours() { if is_ours "$1"; then rm -f "$1"; fi; }
+
+integrate() {
+  local cur=$ROOT/current b
+  mkdir -p "$BIN"
+  for b in "$cur"/bin/*; do link "$cur/bin/$(basename "$b")" "$BIN/$(basename "$b")"; done
+  link "$cur/wezterm-portable" "$BIN/wezterm-portable"
+  link "$cur/share/terminfo/w/wezterm" "$HOME/.terminfo/w/wezterm"
+  link "$cur/share/bash-completion/completions/wezterm" "$DATA/bash-completion/completions/wezterm"
+  if [[ -x $cur/bin/wezterm-gui ]]; then
+    link "$cur/share/icons/hicolor/128x128/apps/org.wezfurlong.wezterm.png" \
+      "$DATA/icons/hicolor/128x128/apps/org.wezfurlong.wezterm.png"
+    local desktop=$DATA/applications/org.wezfurlong.wezterm.desktop
+    if [[ ! -e $desktop ]] || grep -q '^X-WezTerm-Portable=true' "$desktop"; then
+      mkdir -p "$(dirname "$desktop")"
+      sed -e "s|^TryExec=wezterm|TryExec=$BIN/wezterm|" -e "s|^Exec=wezterm |Exec=$BIN/wezterm |" \
+        "$cur/share/applications/org.wezfurlong.wezterm.desktop" > "$desktop.tmp"
+      echo 'X-WezTerm-Portable=true' >> "$desktop.tmp"
+      mv -f "$desktop.tmp" "$desktop"
+    fi
+  fi
+  # Drop links to binaries that no longer exist in the active version.
+  for b in "$BIN"/*; do
+    if is_ours "$b" && [[ ! -e $b ]]; then rm -f "$b"; fi
+  done
+  case ":$PATH:" in *":$BIN:"*) ;; *) msg "note: $BIN is not in PATH" ;; esac
+}
+
+activate() {
+  local id=$1 old
+  [[ -d $ROOT/versions/$id ]] || die "version $id is not installed"
+  old=$(current_id)
+  ln -sfn "versions/$id" "$ROOT/.current.tmp"
+  mv -T "$ROOT/.current.tmp" "$ROOT/current"
+  if [[ -n $old && $old != "$id" ]]; then echo "$old" > "$ROOT/previous"; fi
+  integrate
+  msg "active: $id"
+  "$ROOT/current/bin/wezterm" --version
+  if [[ -n $old && $old != "$id" && -n $(pids_using "$ROOT/versions/$old") ]]; then
+    msg "processes from $old are still running (e.g. wezterm-mux-server); they were left untouched."
+    msg "Restart the mux server when convenient to switch it to $id."
+  fi
+}
+
+prune() {
+  local cur prev id n=0
+  cur=$(current_id); prev=$(cat "$ROOT/previous" 2>/dev/null || true)
+  # Newest first by install time.
+  for id in $(ls -1t "$ROOT/versions"); do
+    n=$((n + 1))
+    (( n > KEEP )) || continue
+    [[ $id == "$cur" || $id == "$prev" ]] && continue
+    if [[ -n $(pids_using "$ROOT/versions/$id") ]]; then continue; fi
+    rm -rf "${ROOT:?}/versions/$id"; msg "pruned $id"
+  done
+}
+
+cmd_install() {
+  local src=${1:-$SELF_DIR} tmp dir id
+  mkdir -p "$ROOT/versions"
+  tmp=$(mktemp -d "$ROOT/.staging.XXXXXX"); TMPS+=("$tmp")
+  if [[ -f $src ]]; then
+    tar -xJf "$src" -C "$tmp"
+    dir=$(dirname "$(find "$tmp" -maxdepth 2 -name BUNDLE | head -n1)")
+  else
+    dir=$src
+  fi
+  [[ -f $dir/BUNDLE ]] || die "$src is not a wezterm-pinned bundle"
+  id=$(meta "$dir" ID)
+  if [[ -d $ROOT/versions/$id ]]; then
+    msg "$id already installed"
+  else
+    cp -a "$dir" "$ROOT/versions/.$id.partial"
+    mv -T "$ROOT/versions/.$id.partial" "$ROOT/versions/$id"
+    touch "$ROOT/versions/$id"
+    msg "installed $id"
+  fi
+  activate "$id"
+  prune
+}
+
+cmd_fetch() {
+  local tag=${1:-} meta_dir repo platform api tmp url sums asset
+  meta_dir=$SELF_DIR; [[ -f $meta_dir/BUNDLE ]] || meta_dir=$ROOT/current
+  repo=$(meta "$meta_dir" REPO); platform=$(meta "$meta_dir" PLATFORM)
+  if [[ -n $tag ]]; then api=https://api.github.com/repos/$repo/releases/tags/$tag
+  else api=https://api.github.com/repos/$repo/releases/latest; fi
+  tmp=$(mktemp -d); TMPS+=("$tmp")
+  curl -fsSL --retry 5 "$api" -o "$tmp/release.json"
+  url=$(grep -o '"browser_download_url": *"[^"]*-'"$platform"'-x86_64-portable\.tar\.xz"' "$tmp/release.json" | sed 's/.*"\(http[^"]*\)"/\1/' | head -n1)
+  sums=$(grep -o '"browser_download_url": *"[^"]*/SHA256SUMS"' "$tmp/release.json" | sed 's/.*"\(http[^"]*\)"/\1/' | head -n1)
+  [[ -n $url && -n $sums ]] || die "no $platform bundle found in release ${tag:-latest} of $repo"
+  asset=$(basename "$url")
+  msg "downloading $asset"
+  curl -fsSL --retry 5 -o "$tmp/$asset" "$url"
+  curl -fsSL --retry 5 -o "$tmp/SHA256SUMS" "$sums"
+  (cd "$tmp" && grep " $asset\$" SHA256SUMS | sha256sum -c -) || die "checksum verification failed"
+  cmd_install "$tmp/$asset"
+}
+
+cmd_list() {
+  local cur id; cur=$(current_id)
+  [[ -d $ROOT/versions ]] || { msg "nothing installed"; return 0; }
+  for id in $(ls -1t "$ROOT/versions"); do
+    if [[ $id == "$cur" ]]; then echo "* $id"; else echo "  $id"; fi
+  done
+}
+
+cmd_status() {
+  local cur id pids; cur=$(current_id)
+  echo "root:    $ROOT"; echo "bin:     $BIN"; echo "active:  ${cur:-none}"
+  echo "previous: $(cat "$ROOT/previous" 2>/dev/null || echo none)"
+  for id in $(ls -1 "$ROOT/versions" 2>/dev/null); do
+    pids=$(pids_using "$ROOT/versions/$id" | tr '\n' ' ')
+    [[ -n $pids ]] && echo "running from $id: $pids"
+  done
+  return 0
+}
+
+cmd_rollback() {
+  local prev; prev=$(cat "$ROOT/previous" 2>/dev/null || true)
+  [[ -n $prev ]] || die "no previous version recorded"
+  activate "$prev"
+}
+
+cmd_remove() {
+  local id=${1:?version required} force=${2:-}
+  [[ $id != "$(current_id)" ]] || die "$id is active; activate another version first"
+  [[ -d $ROOT/versions/$id ]] || die "$id is not installed"
+  if [[ -n $(pids_using "$ROOT/versions/$id") && $force != --force ]]; then
+    die "processes are running from $id (see 'status'); pass --force to delete anyway (they keep running)"
+  fi
+  rm -rf "${ROOT:?}/versions/$id"
+  [[ $(cat "$ROOT/previous" 2>/dev/null) != "$id" ]] || rm -f "$ROOT/previous"
+  msg "removed $id"
+}
+
+cmd_uninstall() {
+  local force=${1:-} f running=""
+  [[ -d $ROOT ]] || { msg "nothing installed"; return 0; }
+  for f in "$ROOT"/versions/*; do [[ -n $(pids_using "$f") ]] && running+=" $(basename "$f")"; done
+  if [[ -n $running && $force != --force ]]; then
+    die "processes are running from:$running (see 'status'). Stop them first, or pass --force (they keep running)"
+  fi
+  for f in "$BIN"/* "$HOME/.terminfo/w/wezterm" "$DATA/bash-completion/completions/wezterm" \
+    "$DATA/icons/hicolor/128x128/apps/org.wezfurlong.wezterm.png"; do unlink_ours "$f"; done
+  f=$DATA/applications/org.wezfurlong.wezterm.desktop
+  if [[ -f $f ]] && grep -q '^X-WezTerm-Portable=true' "$f"; then rm -f "$f"; fi
+  rm -rf "${ROOT:?}"
+  msg "uninstalled"
+}
+
+cmd=${1:-}; shift || true
+case $cmd in
+  install) cmd_install "$@" ;;
+  fetch) cmd_fetch "$@" ;;
+  list) cmd_list ;;
+  status) cmd_status ;;
+  use) activate "${1:?version required}" ;;
+  rollback) cmd_rollback ;;
+  remove) cmd_remove "$@" ;;
+  uninstall) cmd_uninstall "$@" ;;
+  -h|--help|help|"") usage ;;
+  *) usage; exit 2 ;;
+esac
