@@ -15,7 +15,7 @@ suites=(arch-native arch-portable e2e-native)
 run_suite() { # retries infrastructure failures, returns the final exit code
   local s=$1 rc
   for attempt in 1 2 3; do
-    "$HERE/run.sh" "$s" "$assets"; rc=$?
+    bash "$HERE/run.sh" "$s" "$assets"; rc=$?
     (( rc == 75 )) || return $rc
     echo "::warning::$s: infrastructure failure (attempt $attempt)"; sleep $((attempt * 60))
   done
