@@ -50,6 +50,8 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       base_tag: ${{ steps.plan.outputs.base_tag }}
       pin_changed: ${{ steps.plan.outputs.pin_changed }}
+      build_arch: ${{ steps.plan.outputs.build_arch }}
+      build_ubuntu: ${{ steps.plan.outputs.build_ubuntu }}
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
@@ -127,6 +129,10 @@ jobs:
           UPSTREAM_COMMIT: ${{ needs.plan.outputs.upstream_commit }}
           UPSTREAM_VERSION: ${{ needs.plan.outputs.upstream_version }}
           REASON: ${{ inputs.reason }}
+          BUILD_ARCH: ${{ needs.plan.outputs.build_arch }}
+          BUILD_UBUNTU: ${{ needs.plan.outputs.build_ubuntu }}
+          ARCH_REV: ${{ needs.plan.outputs.arch_rev }}
+          UBUNTU_REV: ${{ needs.plan.outputs.ubuntu_rev }}
         run: python3 scripts/release.py assemble built dist/assets
       - uses: actions/upload-artifact@v7
         with:

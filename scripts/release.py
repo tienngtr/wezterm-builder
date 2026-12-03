@@ -166,8 +166,21 @@ def assemble():
         "platforms": {},
     }
     for p in PLATFORMS:
-        src = built / f"pkg-{p}"
-        if src.is_dir() and any(src.iterdir()):
+        # download-artifact flattens a single artifact into the target dir, so
+        # locate each platform's build by its buildinfo file.
+        found = sorted(built.rglob(f"buildinfo-{p}.json"))
+        planned = os.environ.get(f"BUILD_{p.upper()}") == "true"
+        if planned and not found:
+            sys.exit(f"{p} was rebuilt but its artifacts are missing")
+        if found:
+            info = json.loads(found[0].read_text())
+            want = int(os.environ.get(f"{p.upper()}_REV", info["revision"]))
+            if info["revision"] != want:
+                sys.exit(f"{p}: built revision {info['revision']} != planned {want}")
+            src = found[0].parent
+            others = [q for q in PLATFORMS if q != p and (src / f"buildinfo-{q}.json").exists()]
+            if others:
+                sys.exit(f"artifacts of {p} and {others} are mixed in {src}")
             files = sorted(f for f in src.iterdir() if f.is_file())
             for f in files:
                 os.replace(f, out / f.name)
