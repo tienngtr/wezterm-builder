@@ -43,11 +43,12 @@ case $platform in
     export DEBIAN_FRONTEND=noninteractive
     retry 5 apt-get update -q
     retry 5 apt-get install -y -q --no-install-recommends ca-certificates curl git python3 build-essential
-    (cd "$src" && retry 3 env CI=yes ./get-deps)
+    # get-deps checks for a Rust toolchain, so install it first (rustup stable).
     if ! command -v cargo >/dev/null; then
       retry 5 sh -c 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable'
     fi
     export PATH=$HOME/.cargo/bin:$PATH
+    (cd "$src" && retry 3 env CI=yes ./get-deps)
     ;;
 esac
 rustc --version; cargo --version
