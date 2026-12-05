@@ -29,9 +29,11 @@ EOF
 cat > "$dir/README.txt" <<EOF
 wezterm-pinned $id (portable, rootless)
 
-Install / upgrade (no root needed):   ./wezterm-portable install
-Later upgrades:                       wezterm-portable fetch
-Roll back / list / uninstall:         wezterm-portable rollback|list|uninstall
+Install (no root; writes only ~/.local/share/wezterm-portable):
+    ./wezterm-portable install
+Manager after install:  ~/.local/share/wezterm-portable/current/wezterm-portable
+    fetch | rollback | list | status | path | uninstall
+Optional PATH/terminfo/completion/desktop links:  wezterm-portable integrate
 
 System packages this build links against ($label):
   $plain

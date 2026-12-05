@@ -76,7 +76,7 @@ Use `force_rebuild` to rebuild Arch manually from this workflow.
 | Suite | Checks |
 |---|---|
 | `arch-native` | pacman dependency resolution, `ldd`, `--version` of every binary, files (desktop, license, profile.d), mux server as unprivileged user, GUI smoke (Xvfb + Mesa), reinstall and removal while the mux server keeps running, clean removal |
-| `arch-portable` | only the bundle's declared deps installed; install/upgrade/rollback/remove/uninstall as unprivileged user; auto-started mux server runs from the installed version and survives every step; GUI smoke; desktop entry, terminfo |
+| `arch-portable` | only the bundle's declared deps installed; default install writes only its own directory; `integrate`/`unintegrate` links; install/upgrade/rollback/remove/uninstall as unprivileged user, home directory file set restored afterwards; auto-started mux server runs from the installed version and survives every step; GUI smoke; desktop entry, terminfo |
 | `ubuntu-native` | Depends contains no GUI libraries, no `wezterm-gui`; same install/run/reinstall/removal checks, headless |
 | `ubuntu-portable` | as `arch-portable`, headless |
 | `e2e-native` / `e2e-portable` | Ubuntu sshd container with the deb / rootless bundle; Arch client: version equality, remote pane via mux protocol over SSH, command execution, disconnect, reconnect to the same pane/shell PID/scrollback, then the GUI (`wezterm connect`, SSH domain) attaches the existing remote pane, drives it, disconnects, session persists |

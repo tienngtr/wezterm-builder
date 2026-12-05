@@ -11,14 +11,24 @@ ROOT=$HOME/.local/share/wezterm-portable
 user() {
   [[ $(id -u) != 0 ]] || fail "must run unprivileged"
   sudo -n true 2>/dev/null && fail "tester unexpectedly has sudo"
-  local bundle work id id2 pane spid mpid
+  local bundle work id id2 pane spid mpid before
   bundle=$(ls "$ASSETS"/wezterm-pinned-*-"$label"-x86_64-portable.tar.xz)
   work=$(mktemp -d); tar -C "$work" -xJf "$bundle"
+  before=$(home_files)
+
+  # 1. Default install is self-contained: nothing outside $ROOT.
   "$work"/wezterm-pinned-*/wezterm-portable install || fail "install failed"
   id=$(basename "$(readlink "$ROOT/current")")
+  added=$(comm -13 <(echo "$before") <(home_files) | grep -v "^${ROOT#$HOME/}/" || true)
+  [[ -z $added ]] || fail "default install wrote outside $ROOT: $added"
+  [[ $("$ROOT/current/wezterm-portable" path) == "$ROOT/current/bin/wezterm" ]] || fail "'path' is wrong"
+  check_binaries "$ROOT/current/bin/"*
+  pass "default install touches only $ROOT"
+
+  # 2. Opt-in integration: PATH links, terminfo, completion (+ desktop entry).
+  "$ROOT/current/wezterm-portable" integrate || fail "integrate failed"
   hash -r
   [[ $(command -v wezterm) == "$HOME/.local/bin/wezterm" ]] || fail "wezterm not on PATH via ~/.local/bin"
-  check_binaries "$ROOT/current/bin/"*
   infocmp -x wezterm >/dev/null || fail "terminfo not resolvable for the user"
   [[ -L $HOME/.local/share/bash-completion/completions/wezterm ]] || fail "bash completion not linked"
   if [[ $label == arch ]]; then
@@ -26,6 +36,7 @@ user() {
       || fail "desktop entry not installed"
     gui_smoke
   fi
+  pass "integrate adds PATH, terminfo, completion$([[ $label == arch ]] && echo ", desktop entry") links"
 
   # Auto-start path: the CLI must find wezterm-mux-server next to its real path.
   pane=$(mux_spawn_and_run "$CLI")
@@ -62,14 +73,27 @@ user() {
   check_session refused-removal
   wezterm-portable list
 
-  # Stop the session deliberately (test cleanup), then uninstall everything.
+  # Stop the session deliberately (test cleanup).
   kill "$mpid"; wait_until 10 bash -c "! kill -0 $mpid" || fail "could not stop mux server"
-  wezterm-portable uninstall || fail "uninstall failed"
-  [[ ! -e $ROOT && ! -L $HOME/.local/bin/wezterm && ! -L $HOME/.terminfo/w/wezterm ]] || fail "uninstall left files behind"
-  [[ ! -e $HOME/.local/share/applications/org.wezfurlong.wezterm.desktop ]] || fail "desktop entry left behind"
-  leftovers=$(find "$HOME/.local" -lname "$ROOT/*" 2>/dev/null)
-  [[ -z $leftovers ]] || fail "dangling links: $leftovers"
+
+  # 3. unintegrate removes every link; only $ROOT remains.
+  wezterm-portable unintegrate || fail "unintegrate failed"
+  added=$(comm -13 <(echo "$before") <(home_files) | grep -v "^${ROOT#$HOME/}/" || true)
+  [[ -z $added ]] || fail "unintegrate left files outside $ROOT: $added"
+
+  # 4. uninstall restores the home directory to its original file set.
+  "$ROOT/current/wezterm-portable" uninstall || fail "uninstall failed"
+  [[ ! -e $ROOT ]] || fail "$ROOT still exists"
+  added=$(comm -13 <(echo "$before") <(home_files))
+  [[ -z $added ]] || fail "uninstall left files behind: $added"
   pass "rootless $platform bundle: install/upgrade/rollback/uninstall without privileges"
+}
+
+# Files and links under $HOME, ignoring WezTerm's own runtime data (logs,
+# sockets) and shell history, which are not created by the installer.
+home_files() {
+  (cd "$HOME" && find . -mindepth 1 ! -type d | sed 's|^\./||' \
+    | grep -Ev '^(\.bash_history|\.cache/|\.local/share/wezterm/|\.local/state/wezterm/)' | sort)
 }
 
 if [[ $phase == user ]]; then user; exit 0; fi

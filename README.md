@@ -45,11 +45,22 @@ tar xJf wezterm-pinned-*-portable.tar.xz
 ./wezterm-pinned-*/wezterm-portable install
 ```
 
-This installs into `~/.local/share/wezterm-portable/versions/<id>` and links the
-binaries into `~/.local/bin` (plus terminfo in `~/.terminfo`, bash completion,
-and on Arch a desktop entry/icon in `~/.local/share`). Later upgrades:
-`wezterm-portable fetch` (downloads the latest release for the same platform and
-checks its SHA-256). Shell integration (optional):
+Everything goes into **one directory**, `~/.local/share/wezterm-portable`
+(override with `WEZTERM_PORTABLE_ROOT`); nothing else in your home is touched,
+so deleting that directory is a complete cleanup. Binaries:
+`~/.local/share/wezterm-portable/current/bin/` (`wezterm-portable path` prints
+the `wezterm` one). The manager itself is
+`~/.local/share/wezterm-portable/current/wezterm-portable` (below: `wezterm-portable`).
+
+Optional, mostly for a desktop: `wezterm-portable integrate` (or
+`install --integrate`) adds symlinks back into that directory: commands in
+`~/.local/bin`, terminfo in `~/.terminfo`, bash completion and, for the Arch
+GUI bundle, a desktop entry and icon. They follow upgrades/rollbacks and are
+removed by `wezterm-portable unintegrate` or `uninstall`. A server does not
+need them (see `remote_wezterm_path` below).
+
+Later upgrades: `wezterm-portable fetch` (downloads the latest release for the
+same platform and checks its SHA-256). Shell integration (optional):
 `source ~/.local/share/wezterm-portable/current/share/wezterm/shell-integration/wezterm.sh`.
 
 ### Runtime dependencies
@@ -79,9 +90,9 @@ config.ssh_domains = {
     username = 'me',
     multiplexing = 'WezTerm',
     -- Native .deb on the server: omit (wezterm is in /usr/bin).
-    -- Rootless bundle on the server: REQUIRED, because non-interactive SSH
-    -- sessions do not read ~/.profile and ~/.local/bin is not on PATH:
-    remote_wezterm_path = '/home/me/.local/bin/wezterm',
+    -- Rootless bundle on the server: REQUIRED (not on PATH). Use the output
+    -- of `wezterm-portable path` on the server:
+    remote_wezterm_path = '/home/me/.local/share/wezterm-portable/current/bin/wezterm',
   },
 }
 return config
@@ -99,7 +110,7 @@ before reading the config):
 
 ```sh
 socat UNIX-LISTEN:$XDG_RUNTIME_DIR/server.sock,fork \
-  EXEC:"ssh -T server.example.com /home/me/.local/bin/wezterm cli --prefer-mux proxy" &
+  EXEC:"ssh -T server.example.com /home/me/.local/share/wezterm-portable/current/bin/wezterm cli --prefer-mux proxy" &
 export WEZTERM_UNIX_SOCKET=$XDG_RUNTIME_DIR/server.sock
 wezterm cli list; wezterm cli spawn --new-window; wezterm cli get-text --pane-id 0
 ```
@@ -112,7 +123,7 @@ there so the mux server survives logout (Ubuntu's default is `no`).
 ```sh
 wezterm --version                                   # on the client
 ssh server wezterm --version                        # native server
-ssh server ~/.local/bin/wezterm --version           # rootless server
+ssh server ~/.local/share/wezterm-portable/current/bin/wezterm --version   # rootless
 ```
 
 The strings must be identical (`wezterm YYYYMMDD-HHMMSS-hash`). Packaging
@@ -145,6 +156,10 @@ for rollback.
 
 * Arch: `sudo pacman -R wezterm-pinned` · Ubuntu: `sudo apt purge wezterm-pinned-headless`
 * Rootless: `wezterm-portable uninstall` (refuses while processes run from the
-  install unless `--force`; it never kills them).
+  install unless `--force`; it never kills them). It removes the install
+  directory and any `integrate` links; nothing else was created.
+  WezTerm itself (any variant) may also keep runtime data in
+  `~/.local/share/wezterm` (logs, and sockets when `XDG_RUNTIME_DIR` is unset)
+  and your config in `~/.config/wezterm`; delete those yourself if wanted.
 
 Maintenance, CI and release procedures: [docs/MAINTENANCE.md](docs/MAINTENANCE.md).

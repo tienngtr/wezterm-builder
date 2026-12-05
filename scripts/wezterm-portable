@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # wezterm-portable: rootless install manager for wezterm-pinned portable bundles.
 #
-# Layout (no root required, nothing outside $HOME is touched):
+# Layout (no root required). By default everything lives in ONE directory and
+# nothing else in $HOME is touched; `rm -rf $ROOT` is a complete cleanup:
 #   $ROOT/versions/<id>/   one directory per installed bundle
 #   $ROOT/current          symlink -> versions/<id> (switched atomically)
 #   $ROOT/previous         id of the previously active version (for rollback)
-#   $BIN/wezterm...        symlinks -> $ROOT/current/bin/...
+#   $ROOT/integrated       present only after `integrate`
+#
+# Optional desktop/shell integration (`integrate`, undone by `unintegrate` and
+# `uninstall`) adds symlinks that all point back into $ROOT:
+#   $BIN/wezterm...        -> $ROOT/current/bin/...  (BIN default ~/.local/bin)
+#   ~/.terminfo/w/wezterm, bash completion, and for GUI bundles a desktop
+#   entry and icon under ${XDG_DATA_HOME:-~/.local/share}
 #
 # Running processes (e.g. wezterm-mux-server and the shells it manages) are
 # never signalled: they keep running from their own version directory, which
@@ -29,8 +36,10 @@ usage() {
   cat <<'EOF'
 Usage: wezterm-portable <command> [args]
 
-  install [BUNDLE.tar.xz|DIR]  Install a bundle and make it active
-                               (default: the bundle containing this script)
+  install [--integrate] [BUNDLE.tar.xz|DIR]
+                               Install a bundle and make it active (default:
+                               the bundle containing this script). Only the
+                               install directory is written unless --integrate
   fetch [TAG]                  Download this platform's bundle from the GitHub
                                release (default: latest), verify its SHA-256
                                checksum, install and activate it
@@ -39,9 +48,16 @@ Usage: wezterm-portable <command> [args]
   use VERSION                  Activate an installed version
   rollback                     Re-activate the previously active version
   remove VERSION [--force]     Delete an inactive version
-  uninstall [--force]          Remove all versions, links and integration
+  integrate                    Link commands into ~/.local/bin and add terminfo,
+                               bash completion (+ desktop entry for the GUI);
+                               kept in sync on upgrade/rollback
+  unintegrate                  Remove those links again
+  path                         Print the active wezterm binary path
+                               (use it as remote_wezterm_path)
+  uninstall [--force]          Remove everything (install dir and any links)
 
-Environment: WEZTERM_PORTABLE_ROOT, WEZTERM_PORTABLE_BIN (default ~/.local/bin),
+Environment: WEZTERM_PORTABLE_ROOT (default ~/.local/share/wezterm-portable),
+WEZTERM_PORTABLE_BIN (link dir for 'integrate', default ~/.local/bin),
 WEZTERM_PORTABLE_KEEP (versions kept after install, default 3).
 Installing, switching or removing never stops running wezterm processes.
 EOF
@@ -68,10 +84,34 @@ link() { # link <target> <linkname>: create/replace a symlink we own
   ln -sfn "$target" "$name"
 }
 is_ours() { [[ -L $1 ]] && [[ $(readlink "$1") == "$ROOT"/* ]]; }
-unlink_ours() { if is_ours "$1"; then rm -f "$1"; fi; }
+
+is_integrated() { [[ -e $ROOT/integrated ]]; }
+
+# All link locations integrate() may create, for removal.
+link_paths() {
+  local b
+  for b in "$BIN"/*; do echo "$b"; done
+  echo "$HOME/.terminfo/w/wezterm"
+  echo "$DATA/bash-completion/completions/wezterm"
+  echo "$DATA/icons/hicolor/128x128/apps/org.wezfurlong.wezterm.png"
+}
+
+unintegrate() {
+  local f
+  while IFS= read -r f; do
+    if is_ours "$f"; then rm -f "$f"; rmdir -p --ignore-fail-on-non-empty "$(dirname "$f")" 2>/dev/null || true; fi
+  done < <(link_paths)
+  f=$DATA/applications/org.wezfurlong.wezterm.desktop
+  if [[ -f $f ]] && grep -q '^X-WezTerm-Portable=true' "$f"; then
+    rm -f "$f"; rmdir -p --ignore-fail-on-non-empty "$(dirname "$f")" 2>/dev/null || true
+  fi
+  rm -f "$ROOT/integrated"
+}
 
 integrate() {
   local cur=$ROOT/current b
+  [[ -L $cur ]] || die "nothing installed"
+  touch "$ROOT/integrated"
   mkdir -p "$BIN"
   for b in "$cur"/bin/*; do link "$cur/bin/$(basename "$b")" "$BIN/$(basename "$b")"; done
   link "$cur/wezterm-portable" "$BIN/wezterm-portable"
@@ -103,7 +143,7 @@ activate() {
   ln -sfn "versions/$id" "$ROOT/.current.tmp"
   mv -T "$ROOT/.current.tmp" "$ROOT/current"
   if [[ -n $old && $old != "$id" ]]; then echo "$old" > "$ROOT/previous"; fi
-  integrate
+  if is_integrated; then integrate; fi
   msg "active: $id"
   "$ROOT/current/bin/wezterm" --version
   if [[ -n $old && $old != "$id" && -n $(pids_using "$ROOT/versions/$old") ]]; then
@@ -126,7 +166,9 @@ prune() {
 }
 
 cmd_install() {
-  local src=${1:-$SELF_DIR} tmp dir id
+  local want_integrate="" tmp dir id src
+  if [[ ${1:-} == --integrate ]]; then want_integrate=1; shift; fi
+  src=${1:-$SELF_DIR}
   mkdir -p "$ROOT/versions"
   tmp=$(mktemp -d "$ROOT/.staging.XXXXXX"); TMPS+=("$tmp")
   if [[ -f $src ]]; then
@@ -145,8 +187,12 @@ cmd_install() {
     touch "$ROOT/versions/$id"
     msg "installed $id"
   fi
+  [[ -z $want_integrate ]] || touch "$ROOT/integrated"
   activate "$id"
   prune
+  if ! is_integrated; then
+    msg "binaries: $ROOT/current/bin (nothing was linked elsewhere; run 'integrate' to add PATH links)"
+  fi
 }
 
 cmd_fetch() {
@@ -178,7 +224,8 @@ cmd_list() {
 
 cmd_status() {
   local cur id pids; cur=$(current_id)
-  echo "root:    $ROOT"; echo "bin:     $BIN"; echo "active:  ${cur:-none}"
+  echo "root:    $ROOT"; echo "active:  ${cur:-none}"
+  if is_integrated; then echo "integrated: yes (links in $BIN)"; else echo "integrated: no"; fi
   echo "previous: $(cat "$ROOT/previous" 2>/dev/null || echo none)"
   for id in $(ls -1 "$ROOT/versions" 2>/dev/null); do
     pids=$(pids_using "$ROOT/versions/$id" | tr '\n' ' ')
@@ -212,10 +259,8 @@ cmd_uninstall() {
   if [[ -n $running && $force != --force ]]; then
     die "processes are running from:$running (see 'status'). Stop them first, or pass --force (they keep running)"
   fi
-  for f in "$BIN"/* "$HOME/.terminfo/w/wezterm" "$DATA/bash-completion/completions/wezterm" \
-    "$DATA/icons/hicolor/128x128/apps/org.wezfurlong.wezterm.png"; do unlink_ours "$f"; done
-  f=$DATA/applications/org.wezfurlong.wezterm.desktop
-  if [[ -f $f ]] && grep -q '^X-WezTerm-Portable=true' "$f"; then rm -f "$f"; fi
+  # Links are removed even if the integrated marker is missing.
+  unintegrate
   rm -rf "${ROOT:?}"
   msg "uninstalled"
 }
@@ -230,6 +275,9 @@ case $cmd in
   rollback) cmd_rollback ;;
   remove) cmd_remove "$@" ;;
   uninstall) cmd_uninstall "$@" ;;
+  integrate) integrate; msg "integrated" ;;
+  unintegrate) unintegrate; msg "links removed" ;;
+  path) [[ -L $ROOT/current ]] || die "nothing installed"; echo "$ROOT/current/bin/wezterm" ;;
   -h|--help|help|"") usage ;;
   *) usage; exit 2 ;;
 esac
