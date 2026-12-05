@@ -85,7 +85,7 @@ fi
 
 # --------------------------------------------------- runtime dependencies
 log "resolving runtime dependencies"
-needed=$(for f in "$stage"/bin/*; do readelf -d "$f" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; done | sort -u)
+needed=$(for f in "$stage"/bin/*; do { readelf -d "$f" 2>/dev/null || true; } | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; done | sort -u)
 echo "$needed" > "$out/needed-sonames.txt"
 case $platform in
   arch)
