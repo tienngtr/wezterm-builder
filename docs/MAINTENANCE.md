@@ -9,8 +9,11 @@
 | `scripts/build.sh` | In the platform container: installs build deps via upstream's `get-deps`, compiles once, assembles a stage tree, resolves runtime deps, writes `buildinfo-<platform>.json`, then calls the packagers. |
 | `scripts/package-{arch,ubuntu,portable}.sh`, `packaging/arch/PKGBUILD` | Native package and rootless bundle from the same stage tree. |
 | `scripts/wezterm-portable` | Rootless install/upgrade/rollback/uninstall manager shipped in every bundle. |
+| `scripts/wezterm-remote` | Client helper (Arch package, tarball and AppImage): installs the matching rootless server on SSH hosts and proxies the mux protocol. Contains the server-side script it runs over ssh. |
+| `scripts/package-appimage.sh`, `scripts/appimage-libs.sh`, `packaging/appimage/AppRun` | AppImage from the Arch stage tree: bundled-library selection, RUNPATH patching, pinned type2 runtime. |
 | `scripts/release.py` | Release planning (versions/revisions) and assembly (merging rebuilt and reused assets, manifest, checksums). |
 | `tests/run.sh <suite> <assets>` | Runs one test suite in fresh containers; `tests/compat.sh` is the weekly check. |
+| `tests/repack.sh <assets> <out>` | Local development: rebuilds all packages from an existing release's stage trees with the current packaging scripts (no compilation), for testing packaging changes in minutes. |
 
 ## Versions
 
@@ -50,7 +53,7 @@ gh workflow run release.yml -R tienngtr/wezterm-builder -f upstream_ref=<sha> # 
 ```
 
 **arch-compat** (Mondays 04:23 UTC, or manual): downloads the latest release
-and runs `arch-native`, `arch-portable` and `e2e-native` on a freshly
+and runs `arch-native`, `arch-portable`, `arch-appimage` and `e2e-native` on a freshly
 `pacman -Syu`'d Arch container. Verdicts:
 
 | Verdict | Meaning | Action |
@@ -79,7 +82,12 @@ Use `force_rebuild` to rebuild Arch manually from this workflow.
 | `arch-portable` | only the bundle's declared deps installed; default install writes only its own directory; `integrate`/`unintegrate` links; install/upgrade/rollback/remove/uninstall as unprivileged user, home directory file set restored afterwards; auto-started mux server runs from the installed version and survives every step; GUI smoke; desktop entry, terminfo |
 | `ubuntu-native` | Depends contains no GUI libraries, no `wezterm-gui`; same install/run/reinstall/removal checks, headless |
 | `ubuntu-portable` | as `arch-portable`, headless |
+| `arch-appimage` | only the AppImage's declared host deps (no libgit2); runs via FUSE (falls back to extract-and-run where the container forbids FUSE, reported as SKIP); binaries resolve, libgit2/OpenSSL from the image; GUI smoke; portable config used; `wezterm-remote` on the panes' PATH; no AppImage variables leak into panes; writes nothing in `$HOME` except `~/.cache/wezterm` |
+| `e2e-auto` | Ubuntu server without WezTerm; Arch client with `wezterm-remote`: first connect installs (downloaded on the server), remote pane, later connects silent, GUI via `unix_domains.proxy_command`, server footprint limited to `~/.wezterm-server`, `~/.cache/wezterm`, `/run/user`; a mux server of another version is reported and left running; upload fallback; uninstall restores the server home |
+| `ubuntu-logind` | (Podman, not in CI) systemd/logind/sshd as on a real server: the mux server and its `/run/user` socket survive logout without linger |
 | `e2e-native` / `e2e-portable` | Ubuntu sshd container with the deb / rootless bundle; Arch client: version equality, remote pane via mux protocol over SSH, command execution, disconnect, reconnect to the same pane/shell PID/scrollback, then the GUI (`wezterm connect`, SSH domain) attaches the existing remote pane, drives it, disconnects, session persists |
+
+E2E servers set `XDG_RUNTIME_DIR` for SSH sessions (as pam_systemd does).
 
 Run locally (Docker or Podman): `DOCKER=podman tests/run.sh e2e-native <dir-with-release-assets>`.
 
@@ -97,6 +105,20 @@ Run locally (Docker or Podman): `DOCKER=podman tests/run.sh e2e-native <dir-with
   `dpkg-shlibdeps`) plus dlopen'ed/implicit ones (`libglvnd`, `wayland`,
   `ttf-font`). `libgit2` (soname bumps on upgrades) and `openssl` are the most
   likely sources of Arch ABI breaks; that is what the weekly check catches.
+* AppImage: repackages the Arch binaries (no second compile). It bundles only
+  libgit2, OpenSSL and libgit2's private dependencies (the sonames that change
+  with Arch upgrades) and loads them via `RUNPATH=$ORIGIN/../lib`, so no
+  `LD_LIBRARY_PATH` reaches child processes. Libraries a host library might
+  also load (zstd, zlib, X11/Wayland, Mesa, fontconfig) come from the host, to
+  avoid two versions of one soname in a process. The runtime is the pinned
+  `AppImage/type2-runtime` release `20251108`, checked by SHA-256 in
+  `package-appimage.sh`. Built with the current Arch glibc, so it targets
+  up-to-date Arch only.
+* `wezterm-remote` connects with one ssh connection when the host is known
+  (stamp in `~/.cache/wezterm-remote/hosts`) and re-checks server-side anyway
+  (exit 86 = install gone, 87 = mux server of another version). The server
+  script never reads stdin before exec'ing `wezterm cli proxy`, so early mux
+  bytes are not lost.
 * No build cache: builds are rare and a cold Arch build fits comfortably in the
   job timeout.
 * GitHub disables scheduled workflows after 60 days without repository
@@ -107,7 +129,12 @@ Run locally (Docker or Podman): `DOCKER=podman tests/run.sh e2e-native <dir-with
 
 * Upstream quirks at the pinned revision: `wezterm-gui --version` prints a
   placeholder (use `wezterm --version`); `wezterm cli` ignores
-  `unix_domains.proxy_command` (see README for the socat bridge).
+  `unix_domains.proxy_command` (hence `wezterm-remote cli`); the AppImage
+  portable `.config` directory is dropped by the `wezterm` launcher before the
+  GUI reads its config (AppRun passes `--config-file` instead).
+* `wezterm-remote` supports Ubuntu 24.04 x86-64 servers only, needs
+  non-interactive SSH authentication for the GUI, and never replaces a running
+  mux server of another version.
 
 * x86-64 only. Windows is not built; adding it means a `windows` entry in the
   build matrix running upstream's `ci/deploy.sh`-style packaging (zip +

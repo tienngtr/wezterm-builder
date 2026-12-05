@@ -10,7 +10,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 assets=$1
-suites=(arch-native arch-portable e2e-native)
+suites=(arch-native arch-portable arch-appimage e2e-native)
 
 run_suite() { # retries infrastructure failures, returns the final exit code
   local s=$1 rc

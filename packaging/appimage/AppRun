@@ -1,0 +1,17 @@
+#!/bin/sh
+# AppImage entry point. `wezterm-remote` is reachable as
+#   WezTerm.AppImage wezterm-remote ARGS   or via a symlink named wezterm-remote.
+HERE=$(dirname "$(readlink -f "$0")")
+case "${ARGV0##*/}" in
+  wezterm-remote*) exec "$HERE/usr/bin/wezterm-remote" "$@" ;;
+esac
+if [ "${1:-}" = wezterm-remote ]; then shift; exec "$HERE/usr/bin/wezterm-remote" "$@"; fi
+# Portable config next to the AppImage (<file>.AppImage.config/wezterm/wezterm.lua).
+# The AppImage runtime exports it as XDG_CONFIG_HOME, but wezterm deliberately
+# drops that variable before the GUI process reads its config, so pass it
+# explicitly.
+cfg="${APPIMAGE:-}.config/wezterm/wezterm.lua"
+if [ -n "${APPIMAGE:-}" ] && [ -f "$cfg" ] && [ -z "${WEZTERM_CONFIG_FILE:-}" ]; then
+  exec "$HERE/usr/bin/wezterm" --config-file "$cfg" "$@"
+fi
+exec "$HERE/usr/bin/wezterm" "$@"

@@ -3,163 +3,227 @@
 Synchronized [WezTerm](https://github.com/wezterm/wezterm) packages for a remote
 multiplexing setup, built from one pinned upstream commit:
 
-| Target | Native package | Rootless bundle |
+| Target | Native package | Rootless |
 |---|---|---|
-| Arch Linux x86-64 (GUI client) | `wezterm-pinned-<ver>-<rel>-x86_64.pkg.tar.zst` | `wezterm-pinned-<ver>-<rel>-arch-x86_64-portable.tar.xz` |
-| Ubuntu 24.04 x86-64 (headless mux server) | `wezterm-pinned-headless_<ver>-<rel>_amd64.deb` | `wezterm-pinned-<ver>-<rel>-ubuntu24.04-x86_64-portable.tar.xz` |
+| Arch Linux x86-64 (GUI client) | `wezterm-pinned-<ver>-<rel>-x86_64.pkg.tar.zst` | `wezterm-pinned-<ver>-<rel>-x86_64.AppImage`, `wezterm-pinned-<ver>-<rel>-arch-x86_64-portable.tar.xz` |
+| Ubuntu 24.04 x86-64 (headless mux server) | `wezterm-pinned-headless_<ver>-<rel>_amd64.deb` | `wezterm-pinned-<ver>-<rel>-ubuntu24.04-x86_64-portable.tar.xz` (installed automatically by `wezterm-remote`) |
 
 Every [release](https://github.com/tienngtr/wezterm-builder/releases/latest) contains
 the complete, tested set for both platforms, plus `SHA256SUMS`, `manifest.json`
 (upstream commit, per-platform packaging revision, build environment) and GitHub
-build-provenance attestations. **Always take both sides from the same release**
-(the latest one, unless rolling back).
+build-provenance attestations. **Client and server must run the same upstream
+version**; taking both from the latest release (or letting `wezterm-remote`
+pick the server) guarantees it.
 
 Upstream source is not modified. The Ubuntu packages contain only `wezterm`
-(CLI), `wezterm-mux-server` and `strip-ansi-escapes` — no GUI and no GUI
+(CLI), `wezterm-mux-server` and `strip-ansi-escapes`: no GUI and no GUI
 library dependencies.
 
-## Install
+## Recommended setup (cleanest)
 
-Download assets with the GitHub CLI (`gh release download -R tienngtr/wezterm-builder -p '<pattern>'`)
-or from the release page, and verify: `sha256sum -c --ignore-missing SHA256SUMS`.
+* **Client (Arch)**: the pacman package, or the AppImage if you prefer one file
+  and no root.
+* **Server (Ubuntu 24.04)**: nothing to do by hand. `wezterm-remote` (shipped
+  with the client) installs the matching server into `~/.wezterm-server` on
+  first connect, like VS Code Remote-SSH, and upgrades it when the client is
+  upgraded. Root is never needed on the server.
 
-**Arch, native** (replaces the `extra/wezterm` package if installed):
+Everything WezTerm writes, and how to remove it:
+
+| | Client | Server |
+|---|---|---|
+| Program | pacman-owned files (`pacman -Rns wezterm-pinned`), or the AppImage file | `~/.wezterm-server` (`wezterm-remote uninstall <host>`) |
+| Config | `~/.config/wezterm/wezterm.lua` (yours), or `<AppImage>.config/` | none |
+| Runtime (socket, logs) | `/run/user/<uid>/wezterm` (memory, gone at reboot) | same |
+| Cache | `~/.cache/wezterm` | same (removed by `wezterm-remote uninstall`) |
+| Only if used | `~/.local/share/wezterm` (palette/emoji history, plugins) | never |
+
+`loginctl enable-linger` is **not** needed on Ubuntu's defaults
+(`KillUserProcesses=no`): after you log out, the session stays open while the
+mux server runs, so its socket in `/run/user/<uid>` survives and reconnecting
+works (verified with real systemd/logind/sshd, `tests/run.sh ubuntu-logind`).
+It is only needed if the server sets `KillUserProcesses=yes`.
+
+## Install the client (Arch)
+
+Download from the release page or with the GitHub CLI and verify:
 
 ```sh
-gh release download -R tienngtr/wezterm-builder -p '*.pkg.tar.zst' -p SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS && sudo pacman -U wezterm-pinned-*.pkg.tar.zst
+gh release download -R tienngtr/wezterm-builder -p '*.pkg.tar.zst' -p SHA256SUMS   # or -p '*.AppImage'
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-**Ubuntu 24.04, native (headless)**:
+**pacman package** (replaces `extra/wezterm` if installed):
+`sudo pacman -U wezterm-pinned-*.pkg.tar.zst`.
 
-```sh
-gh release download -R tienngtr/wezterm-builder -p '*.deb' -p SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS && sudo apt install ./wezterm-pinned-headless_*.deb
-```
+**AppImage**: `chmod +x wezterm-pinned-*.AppImage` and run it (`./wezterm-pinned-*.AppImage`
+starts the GUI; any `wezterm` subcommand works, e.g. `… cli list`).
+* Needs `fuse3` (or run with `--appimage-extract-and-run`), Mesa/GPU drivers,
+  and the host libraries listed as `appimage_depends` in `buildinfo-arch.json`
+  (X11/Wayland, fontconfig and at least one font). libgit2 and OpenSSL are
+  bundled, so Arch upgrades of those cannot break it.
+* Portable config: put it in `<name>.AppImage.config/wezterm/wezterm.lua` next
+  to the file. Otherwise `~/.config/wezterm/wezterm.lua` is used.
+* `wezterm-remote` is inside: `./WezTerm.AppImage wezterm-remote …`, or create a
+  symlink named `wezterm-remote` pointing to the AppImage. In WezTerm's own
+  panes and in `proxy_command`, plain `wezterm-remote` works.
+* Nothing is integrated into menus; for a launcher entry add a `.desktop` file
+  yourself (`Exec=/path/to/WezTerm.AppImage`).
+* Upgrade: download the new file. Roll back: keep the old one. Uninstall: delete it.
 
-**Rootless (either platform, no root needed)**:
+**Rootless tarball** (alternative to the AppImage): see [Rootless bundles](#rootless-bundles).
 
-```sh
-gh release download -R tienngtr/wezterm-builder -p '*-ubuntu24.04-x86_64-portable.tar.xz'   # or *-arch-*
-tar xJf wezterm-pinned-*-portable.tar.xz
-./wezterm-pinned-*/wezterm-portable install
-```
+## Connect to a server
 
-Everything goes into **one directory**, `~/.local/share/wezterm-portable`
-(override with `WEZTERM_PORTABLE_ROOT`); nothing else in your home is touched,
-so deleting that directory is a complete cleanup. Binaries:
-`~/.local/share/wezterm-portable/current/bin/` (`wezterm-portable path` prints
-the `wezterm` one). The manager itself is
-`~/.local/share/wezterm-portable/current/wezterm-portable` (below: `wezterm-portable`).
+### Automatic (recommended): `wezterm-remote`
 
-Optional, mostly for a desktop: `wezterm-portable integrate` (or
-`install --integrate`) adds symlinks back into that directory: commands in
-`~/.local/bin`, terminfo in `~/.terminfo`, bash completion and, for the Arch
-GUI bundle, a desktop entry and icon. They follow upgrades/rollbacks and are
-removed by `wezterm-portable unintegrate` or `uninstall`. A server does not
-need them (see `remote_wezterm_path` below).
+Requirements: SSH key/agent authentication to the server (the GUI cannot show
+password prompts here), `bash`, `tar` and `xz` on the server (standard on
+Ubuntu). Connect once with plain `ssh` first to accept the host key.
 
-Later upgrades: `wezterm-portable fetch` (downloads the latest release for the
-same platform and checks its SHA-256). Shell integration (optional):
-`source ~/.local/share/wezterm-portable/current/share/wezterm/shell-integration/wezterm.sh`.
-
-### Runtime dependencies
-
-Native packages declare them (generated from the binaries' linked libraries).
-For rootless bundles install them yourself; the exact list is in the bundle's
-`BUNDLE` file (`DEPENDS=`) and README:
-
-* Arch: `fontconfig glibc hicolor-icon-theme libgcc libgit2 libglvnd libx11 libxcb libxkbcommon libxkbcommon-x11 openssl ttf-font wayland xcb-util xcb-util-image zlib`
-  (`ttf-font` = any font package, e.g. `ttf-dejavu`; fontconfig needs at least one system font). Mesa or a GPU driver is needed for the GUI.
-* Ubuntu 24.04: only base libraries: `libc6 libgcc-s1 libssl3t64 zlib1g`. Recommended: `openssh-server`, `ncurses-term` (system `wezterm` terminfo).
-
-Fonts (JetBrains Mono, Nerd Font symbols, Noto emoji, Roboto) are compiled into
-`wezterm-gui`, so no font packages are required.
-
-## SSH remote multiplexing
-
-Client `~/.config/wezterm/wezterm.lua` on Arch:
+`~/.config/wezterm/wezterm.lua`:
 
 ```lua
 local wezterm = require 'wezterm'
 local config = wezterm.config_builder()
+config.unix_domains = {
+  -- 'myserver' is anything ssh accepts: a ~/.ssh/config alias or user@host
+  { name = 'myserver', proxy_command = { 'wezterm-remote', 'proxy', 'myserver' } },
+}
+return config
+```
+
+Then `wezterm connect myserver`. What happens on connect:
+
+1. **Normal connect**: one SSH connection running the server's
+   `wezterm cli proxy`. The mux server is started on first use and keeps your
+   tabs and processes when you disconnect; `wezterm connect myserver`
+   re-attaches.
+2. **First connect, or after a client upgrade**: one extra connection checks
+   the server. If the matching version is missing, it is downloaded *on the
+   server* from this repository's GitHub release and its SHA-256 checked.
+   If the server cannot download, the client downloads and uploads it
+   instead (cached in `~/.cache/wezterm-remote`). It installs into
+   `~/.wezterm-server`, keeping older versions that still run.
+3. **A mux server of a different version is still running** (from before an
+   upgrade): the connection is refused with an explanation and the old server
+   is left running with your sessions. Use a matching client, or end it when
+   convenient: `ssh myserver pkill -u '$USER' -f wezterm-mux-server`.
+
+Because it uses OpenSSH, everything in `~/.ssh/config` applies (`ProxyJump`,
+`ControlMaster`, `Compression`, `ServerAliveInterval`, …).
+
+Other commands:
+
+```sh
+wezterm-remote cli myserver list                    # wezterm cli against the remote mux (scripts, agents)
+wezterm-remote cli myserver spawn -- htop
+wezterm-remote install myserver                     # install/verify only; prints the server path
+wezterm-remote status myserver                      # installed versions, running mux servers
+wezterm-remote uninstall myserver [--force]         # remove ~/.wezterm-server and WezTerm's cache there
+```
+
+Settings (environment): `WEZTERM_REMOTE_DIR` (server directory, default
+`~/.wezterm-server`), `WEZTERM_REMOTE_ASSETS` (a URL or local directory with
+release assets and `SHA256SUMS`, e.g. for servers and clients without GitHub
+access), `WEZTERM_REMOTE_SSH` (ssh command).
+
+### Manual: SSH domain
+
+With WezTerm's built-in SSH client (it can prompt for passwords), and the
+server installed by hand (the `.deb`, or a rootless bundle):
+
+```lua
 config.ssh_domains = {
   {
     name = 'server',
     remote_address = 'server.example.com',
     username = 'me',
     multiplexing = 'WezTerm',
-    -- Native .deb on the server: omit (wezterm is in /usr/bin).
-    -- Rootless bundle on the server: REQUIRED (not on PATH). Use the output
-    -- of `wezterm-portable path` on the server:
-    remote_wezterm_path = '/home/me/.local/share/wezterm-portable/current/bin/wezterm',
+    -- Rootless bundle on the server (not on PATH): the output of
+    -- `~/.wezterm-server/current/wezterm-portable path` there. Omit for the .deb.
+    remote_wezterm_path = '/home/me/.wezterm-server/current/bin/wezterm',
   },
 }
-return config
 ```
 
-Connect with `wezterm connect server` (or the launcher). The first connection
-starts `wezterm-mux-server` on the server; closing the window or losing the
-network leaves it (and every shell / coding agent in it) running, and
-`wezterm connect server` re-attaches to the same tabs.
+## Install the server by hand (optional)
 
-Headless/scripted access to the remote session (scripts, coding agents) uses
-the same `wezterm cli proxy` the GUI uses, bridged to a local socket
-(`wezterm cli` ignores `unix_domains.proxy_command`, because it connects
-before reading the config):
+**Ubuntu 24.04 `.deb`** (headless, needs root):
+
+```sh
+gh release download -R tienngtr/wezterm-builder -p '*.deb' -p SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS && sudo apt install ./wezterm-pinned-headless_*.deb
+```
+
+`wezterm-remote` uses a matching `wezterm` on the server's `PATH` (the `.deb`)
+instead of installing its own.
+
+### Rootless bundles
+
+```sh
+tar xJf wezterm-pinned-*-portable.tar.xz
+./wezterm-pinned-*/wezterm-portable install
+```
+
+Everything goes into **one directory**: `~/.wezterm-server` for the Ubuntu
+(headless) bundle, `~/.wezterm-client` for the Arch (GUI) bundle (override with
+`WEZTERM_PORTABLE_ROOT`; installs made by earlier releases in
+`~/.local/share/wezterm-portable` keep being used). Nothing else in your home
+is touched, so deleting that directory is a complete cleanup.
+
+* Binaries: `<dir>/current/bin/`; `wezterm-portable path` prints the `wezterm` one.
+* The manager: `<dir>/current/wezterm-portable` (below: `wezterm-portable`).
+* Optional desktop/shell integration: `wezterm-portable integrate` (or
+  `install --integrate`) adds symlinks back into that directory (commands in
+  `~/.local/bin`, terminfo, bash completion, and for the Arch bundle a desktop
+  entry and icon); `wezterm-portable unintegrate` removes them.
+* Upgrade: `wezterm-portable fetch [TAG]` (latest release for the same
+  platform, SHA-256 checked). Rollback: `wezterm-portable rollback`,
+  `list`, `use <id>`. The three most recent versions are kept
+  (`WEZTERM_PORTABLE_KEEP`); versions with running processes are never pruned.
+* Uninstall: `wezterm-portable uninstall` (refuses while processes run from
+  the install unless `--force`; it never kills them).
+* Shell integration (optional): `source <dir>/current/share/wezterm/shell-integration/wezterm.sh`.
+
+### Runtime dependencies
+
+Native packages declare them. For rootless bundles the list is in the bundle's
+`BUNDLE` file (`DEPENDS=`):
+
+* Arch: `fontconfig glibc hicolor-icon-theme libgcc libgit2 libglvnd libx11 libxcb libxkbcommon libxkbcommon-x11 openssl ttf-font wayland xcb-util xcb-util-image zlib`
+  (`ttf-font` = any font package, e.g. `ttf-dejavu`). Mesa or a GPU driver is needed for the GUI.
+* Ubuntu 24.04: only base libraries: `libc6 libgcc-s1 libssl3t64 zlib1g`.
+
+Fonts (JetBrains Mono, Nerd Font symbols, Noto emoji, Roboto) are compiled into
+`wezterm-gui`; fontconfig still needs one system font.
+
+## Versions and upgrades
+
+```sh
+wezterm --version                     # client
+wezterm-remote status myserver        # server (or: ssh server wezterm --version)
+```
+
+The strings must be identical (`wezterm YYYYMMDD-HHMMSS-hash`); packaging
+revisions (`-1`, `-2`, …) may differ. Upgrades never stop running mux servers:
+the packages have no maintainer scripts and rootless versions are installed
+side by side. A running mux server keeps its version until restarted, and a
+client of another version cannot attach to it (`wezterm-remote` says so).
+
+Native rollback: install the older release's file
+(`sudo pacman -U <old>.pkg.tar.zst`, `sudo apt install --allow-downgrades ./<old>.deb`).
+All previous releases stay available.
+
+## Headless access without `wezterm-remote`
+
+`wezterm cli` ignores `unix_domains.proxy_command` (it connects before reading
+the config). Run it on the server over ssh instead, or bridge a local socket:
 
 ```sh
 socat UNIX-LISTEN:$XDG_RUNTIME_DIR/server.sock,fork \
-  EXEC:"ssh -T server.example.com /home/me/.local/share/wezterm-portable/current/bin/wezterm cli --prefer-mux proxy" &
-export WEZTERM_UNIX_SOCKET=$XDG_RUNTIME_DIR/server.sock
-wezterm cli list; wezterm cli spawn --new-window; wezterm cli get-text --pane-id 0
+  EXEC:"ssh -T server /home/me/.wezterm-server/current/bin/wezterm cli --prefer-mux proxy" &
+WEZTERM_UNIX_SOCKET=$XDG_RUNTIME_DIR/server.sock wezterm cli list
 ```
-
-If the server uses `KillUserProcesses=yes` in logind, run `loginctl enable-linger $USER`
-there so the mux server survives logout (Ubuntu's default is `no`).
-
-## Verifying client/server compatibility
-
-```sh
-wezterm --version                                   # on the client
-ssh server wezterm --version                        # native server
-ssh server ~/.local/share/wezterm-portable/current/bin/wezterm --version   # rootless
-```
-
-The strings must be identical (`wezterm YYYYMMDD-HHMMSS-hash`). Packaging
-revisions (`-1`, `-2`, …) may differ between platforms; the upstream part may
-not. The client refuses to talk to a mux server with a different protocol
-version. Note that an *already running* mux server keeps its old version after
-an upgrade: check with `ssh server pgrep -a wezterm-mux` /
-`wezterm-portable status`, and restart it when convenient
-(`wezterm cli --prefer-mux list` on the server, then exit its panes, or
-`pkill -f wezterm-mux-server` — this ends the sessions).
-
-## Upgrading and rolling back
-
-Upgrades never stop running mux servers or their processes: the packages have
-no maintainer scripts, and rootless versions are installed side by side and
-switched with an atomic symlink.
-
-* Native: install the newer file as above. Roll back by downloading the older
-  release's file: `sudo pacman -U <old>.pkg.tar.zst` /
-  `sudo apt install --allow-downgrades ./<old>.deb`.
-* Rootless: `wezterm-portable fetch [TAG]`, `wezterm-portable rollback`,
-  `wezterm-portable list`, `wezterm-portable use <id>`. The three most recent
-  versions are kept (`WEZTERM_PORTABLE_KEEP`); versions with running processes
-  are never pruned.
-
-Upgrade both sides from the same release. All previous releases stay available
-for rollback.
-
-## Uninstalling
-
-* Arch: `sudo pacman -R wezterm-pinned` · Ubuntu: `sudo apt purge wezterm-pinned-headless`
-* Rootless: `wezterm-portable uninstall` (refuses while processes run from the
-  install unless `--force`; it never kills them). It removes the install
-  directory and any `integrate` links; nothing else was created.
-  WezTerm itself (any variant) may also keep runtime data in
-  `~/.local/share/wezterm` (logs, and sockets when `XDG_RUNTIME_DIR` is unset)
-  and your config in `~/.config/wezterm`; delete those yourself if wanted.
 
 Maintenance, CI and release procedures: [docs/MAINTENANCE.md](docs/MAINTENANCE.md).

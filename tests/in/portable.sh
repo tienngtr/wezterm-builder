@@ -6,7 +6,7 @@
 platform=$1 phase=${2:-root}
 case $platform in arch) label=arch ;; ubuntu) label=ubuntu24.04 ;; esac
 CLI="wezterm cli --prefer-mux"
-ROOT=$HOME/.local/share/wezterm-portable
+case $platform in arch) ROOT=$HOME/.wezterm-client ;; ubuntu) ROOT=$HOME/.wezterm-server ;; esac
 
 user() {
   [[ $(id -u) != 0 ]] || fail "must run unprivileged"
@@ -14,12 +14,12 @@ user() {
   local bundle work id id2 pane spid mpid before
   bundle=$(ls "$ASSETS"/wezterm-pinned-*-"$label"-x86_64-portable.tar.xz)
   work=$(mktemp -d); tar -C "$work" -xJf "$bundle"
-  before=$(home_files)
+  before=$(installer_files)
 
   # 1. Default install is self-contained: nothing outside $ROOT.
   "$work"/wezterm-pinned-*/wezterm-portable install || fail "install failed"
   id=$(basename "$(readlink "$ROOT/current")")
-  added=$(comm -13 <(echo "$before") <(home_files) | grep -v "^${ROOT#$HOME/}/" || true)
+  added=$(comm -13 <(echo "$before") <(installer_files) | grep -v "^${ROOT#$HOME/}/" || true)
   [[ -z $added ]] || fail "default install wrote outside $ROOT: $added"
   [[ $("$ROOT/current/wezterm-portable" path) == "$ROOT/current/bin/wezterm" ]] || fail "'path' is wrong"
   check_binaries "$ROOT/current/bin/"*
@@ -78,23 +78,19 @@ user() {
 
   # 3. unintegrate removes every link; only $ROOT remains.
   wezterm-portable unintegrate || fail "unintegrate failed"
-  added=$(comm -13 <(echo "$before") <(home_files) | grep -v "^${ROOT#$HOME/}/" || true)
+  added=$(comm -13 <(echo "$before") <(installer_files) | grep -v "^${ROOT#$HOME/}/" || true)
   [[ -z $added ]] || fail "unintegrate left files outside $ROOT: $added"
 
   # 4. uninstall restores the home directory to its original file set.
   "$ROOT/current/wezterm-portable" uninstall || fail "uninstall failed"
   [[ ! -e $ROOT ]] || fail "$ROOT still exists"
-  added=$(comm -13 <(echo "$before") <(home_files))
+  added=$(comm -13 <(echo "$before") <(installer_files))
   [[ -z $added ]] || fail "uninstall left files behind: $added"
   pass "rootless $platform bundle: install/upgrade/rollback/uninstall without privileges"
 }
 
-# Files and links under $HOME, ignoring WezTerm's own runtime data (logs,
-# sockets) and shell history, which are not created by the installer.
-home_files() {
-  (cd "$HOME" && find . -mindepth 1 ! -type d | sed 's|^\./||' \
-    | grep -Ev '^(\.bash_history|\.cache/|\.local/share/wezterm/|\.local/state/wezterm/)' | sort)
-}
+# WezTerm's own runtime data (logs, sockets) is not created by the installer.
+installer_files() { home_files | grep -Ev '^(\.cache/|\.local/share/wezterm/|\.local/state/wezterm/)' || true; }
 
 if [[ $phase == user ]]; then user; exit 0; fi
 

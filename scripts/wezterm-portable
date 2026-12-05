@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # wezterm-portable: rootless install manager for wezterm-pinned portable bundles.
 #
-# Layout (no root required). By default everything lives in ONE directory and
-# nothing else in $HOME is touched; `rm -rf $ROOT` is a complete cleanup:
+# Layout (no root required). Everything lives in ONE directory and nothing
+# else in $HOME is touched; `rm -rf $ROOT` is a complete cleanup. Default
+# ROOT: ~/.wezterm-server for headless bundles, ~/.wezterm-client for bundles
+# with the GUI (an installed manager always manages the root it lives in):
 #   $ROOT/versions/<id>/   one directory per installed bundle
 #   $ROOT/current          symlink -> versions/<id> (switched atomically)
 #   $ROOT/previous         id of the previously active version (for rollback)
@@ -19,11 +21,23 @@
 # is never deleted while a process is executing from it (unless forced).
 set -euo pipefail
 
-ROOT=$(realpath -m "${WEZTERM_PORTABLE_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/wezterm-portable}")
 BIN=${WEZTERM_PORTABLE_BIN:-$HOME/.local/bin}
 KEEP=${WEZTERM_PORTABLE_KEEP:-3}
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
 SELF_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+LEGACY_ROOT=$DATA/wezterm-portable   # default of earlier releases
+
+default_root() {
+  # 1. An installed manager (<root>/versions/<id>/wezterm-portable) manages its own root.
+  if [[ $(basename "$(dirname "$SELF_DIR")") == versions && -f $SELF_DIR/BUNDLE ]]; then
+    dirname "$(dirname "$SELF_DIR")"; return
+  fi
+  # 2. Keep using an install made by an earlier release.
+  if [[ -d $LEGACY_ROOT/versions ]]; then echo "$LEGACY_ROOT"; return; fi
+  # 3. Named after what the bundle is for.
+  if [[ -x $SELF_DIR/bin/wezterm-gui ]]; then echo "$HOME/.wezterm-client"; else echo "$HOME/.wezterm-server"; fi
+}
+ROOT=$(realpath -m "${WEZTERM_PORTABLE_ROOT:-$(default_root)}")
 
 TMPS=()
 cleanup() { local t; for t in "${TMPS[@]}"; do rm -rf "$t"; done; }
@@ -56,7 +70,8 @@ Usage: wezterm-portable <command> [args]
                                (use it as remote_wezterm_path)
   uninstall [--force]          Remove everything (install dir and any links)
 
-Environment: WEZTERM_PORTABLE_ROOT (default ~/.local/share/wezterm-portable),
+Environment: WEZTERM_PORTABLE_ROOT (default ~/.wezterm-server, or
+~/.wezterm-client for the GUI bundle),
 WEZTERM_PORTABLE_BIN (link dir for 'integrate', default ~/.local/bin),
 WEZTERM_PORTABLE_KEEP (versions kept after install, default 3).
 Installing, switching or removing never stops running wezterm processes.

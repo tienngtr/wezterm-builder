@@ -214,8 +214,9 @@ def assemble():
         notes.append(f"| {p} | {e['revision']} | {e['built_in_release']} | {', '.join('`'+a+'`' for a in e['assets'] if not a.endswith('.json'))} |")
     if manifest["reason"]:
         notes += ["", f"Reason: {manifest['reason']}"]
-    notes += ["", "All assets were validated together (install, rootless, headless, GUI smoke and SSH "
-              "multiplexing end-to-end tests) before publishing. See `manifest.json` for provenance "
+    notes += ["", "All assets were validated together (native, rootless and AppImage installs, headless, "
+              "GUI smoke, SSH multiplexing end-to-end tests including automatic server deployment "
+              "with `wezterm-remote`) before publishing. See `manifest.json` for provenance "
               "and `SHA256SUMS` for checksums.",
               "", "Install instructions: see the repository README."]
     (out.parent / "notes.md").write_text("\n".join(notes) + "\n")

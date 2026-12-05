@@ -35,7 +35,7 @@ pkgver=$(pkg_version_of "$upstream_version")
 log "installing build dependencies ($platform)"
 case $platform in
   arch)
-    retry 5 pacman -Syu --noconfirm --needed git base-devel python
+    retry 5 pacman -Syu --noconfirm --needed git base-devel python patchelf squashfs-tools
     # Reuse upstream's dependency list (also installs cargo/rust).
     (cd "$src" && retry 3 ./get-deps)
     ;;
@@ -73,6 +73,10 @@ tic -x -o "$s/terminfo" "$src/termwiz/data/wezterm.terminfo"
 install -Dm644 "$src/LICENSE.md" "$s/licenses/wezterm/LICENSE.md"
 cp -r "$src/licenses/." "$s/licenses/wezterm/"
 if [[ $platform == arch ]]; then
+  # Client helper for automatic server deployment, pointed at this repository's releases.
+  sed "s|^REPO=\${WEZTERM_REMOTE_REPO:-[^}]*}|REPO=\${WEZTERM_REMOTE_REPO:-${GITHUB_REPOSITORY:-tienngtr/wezterm-builder}}|" \
+    "$HERE/wezterm-remote" > "$stage/bin/wezterm-remote"
+  chmod 755 "$stage/bin/wezterm-remote"
   install -Dm755 "$src/assets/open-wezterm-here" "$stage/bin/open-wezterm-here"
   install -Dm644 "$src/assets/icon/terminal.png" "$s/icons/hicolor/128x128/apps/org.wezfurlong.wezterm.png"
   install -Dm644 "$src/assets/wezterm.desktop" "$s/applications/org.wezfurlong.wezterm.desktop"
@@ -97,6 +101,11 @@ case $platform in
       printf '%s\n' libglvnd wayland fontconfig hicolor-icon-theme ttf-font
     )
     deps=$(echo "$deps" | sort -u | tr '\n' ' ')
+
+    split=$("$HERE/appimage-libs.sh" "$stage")
+    appimage_libs=$(sed -n 's/^libs: //p' <<<"$split")
+    appimage_deps=$(sed -n 's/^deps: //p' <<<"$split")
+    log "AppImage bundles: $appimage_libs"
     ;;
   ubuntu)
     tmp=$(mktemp -d); mkdir -p "$tmp/debian"
@@ -129,6 +138,8 @@ json.dump({
   "build_date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "linked_sonames": """$needed""".split(),
   "depends": """$deps""",
+  "appimage_bundled_libs": """${appimage_libs:-}""".split(),
+  "appimage_depends": """${appimage_deps:-}""",
 }, open(sys.argv[1], "w"), indent=2)
 EOF
 install -Dm644 "$out/buildinfo-$platform.json" "$s/doc/wezterm-pinned/BUILDINFO.json"
@@ -137,5 +148,9 @@ install -Dm644 "$out/buildinfo-$platform.json" "$s/doc/wezterm-pinned/BUILDINFO.
 pkgdir=$out/packages; mkdir -p "$pkgdir"
 "$HERE/package-$platform.sh" "$stage" "$pkgdir" "$pkgver" "$rev" "$deps"
 "$HERE/package-portable.sh" "$stage" "$pkgdir" "$platform" "$pkgver-$rev" "$deps" "$upstream_version"
+if [[ $platform == arch ]]; then
+  # shellcheck disable=SC2086
+  "$HERE/package-appimage.sh" "$stage" "$pkgdir" "$pkgver-$rev" $appimage_libs
+fi
 cp "$out/buildinfo-$platform.json" "$pkgdir/"
 ls -la "$pkgdir"

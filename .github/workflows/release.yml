@@ -146,7 +146,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [arch-native, arch-portable, ubuntu-native, ubuntu-portable, e2e-native, e2e-portable]
+        suite: [arch-native, arch-portable, arch-appimage, ubuntu-native, ubuntu-portable, e2e-native, e2e-portable, e2e-auto]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

@@ -68,6 +68,13 @@ make_tester() {
   install -d -m 700 -o "$TESTER" "/run/user/$(id -u "$TESTER")"
 }
 
+# Regular files and links under a home directory, relative, sorted; ignores
+# shell history and ssh client files (not created by anything under test).
+home_files() {
+  (cd "${1:-$HOME}" && find . -mindepth 1 ! -type d | sed 's|^\./||' \
+    | grep -Ev '^(\.bash_history|\.ssh/|\.cache/motd)' | sort)
+}
+
 # Run a script snippet as the unprivileged tester user.
 as_tester() {
   runuser -u "$TESTER" -- env -i HOME="/home/$TESTER" USER="$TESTER" SHELL=/bin/bash \
@@ -84,7 +91,7 @@ check_binaries() {
     if grep -q 'not found' <<<"$out"; then
       fail_abi "$f: unresolved libraries: $(grep 'not found' <<<"$out" | xargs)"
     fi
-    case $(basename "$f") in strip-ansi-escapes|open-wezterm-here) continue ;; esac
+    case $(basename "$f") in strip-ansi-escapes|open-wezterm-here|wezterm-remote) continue ;; esac
     if ! out=$("$f" --version 2>&1); then
       if grep -Eq "symbol lookup error|error while loading shared libraries|version .* not found|undefined symbol" <<<"$out"; then
         fail_abi "$f: $out"

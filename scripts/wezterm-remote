@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+# wezterm-remote: use a WezTerm mux server on an SSH host, installing the
+# matching rootless server bundle there automatically (like VS Code Remote-SSH).
+#
+# Client side: this script plus OpenSSH. Server side: Ubuntu 24.04 x86-64 with
+# bash, coreutils, tar and xz; no root. Everything installed on the server goes
+# into one directory (default ~/.wezterm-server). Running mux servers are never
+# stopped; a mux server of a different version is reported, not replaced.
+set -euo pipefail
+
+REPO=${WEZTERM_REMOTE_REPO:-tienngtr/wezterm-builder}
+RDIR=${WEZTERM_REMOTE_DIR:-'~/.wezterm-server'}
+ASSETS=${WEZTERM_REMOTE_ASSETS:-}
+SSH=${WEZTERM_REMOTE_SSH:-ssh}
+CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/wezterm-remote
+SELF_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+
+msg() { printf 'wezterm-remote: %s\n' "$*" >&2; }
+die() { msg "error: $*"; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: wezterm-remote <command> <host> [args]
+
+  proxy HOST            Mux protocol over stdio; use as a unix domain's
+                        proxy_command (see README). Installs the server first
+                        if needed.
+  cli HOST [ARGS...]    Run `wezterm cli ARGS` against the mux server on HOST
+                        (e.g. `cli HOST list`, `cli HOST spawn -- htop`)
+  install HOST          Install/verify the matching server; print its path
+  status HOST           Show installed versions and running mux servers
+  uninstall HOST [--force]
+                        Remove the server install and WezTerm's per-user
+                        runtime files from HOST (refuses while a mux server
+                        from it is running unless --force; never kills it)
+
+HOST is anything ssh accepts (a ~/.ssh/config alias, user@host). Environment:
+WEZTERM_REMOTE_DIR     install directory on the server (default ~/.wezterm-server)
+WEZTERM_REMOTE_ASSETS  release assets (URL or local dir with SHA256SUMS) instead
+                       of the GitHub release matching the local wezterm version
+WEZTERM_REMOTE_REPO    GitHub repository with the releases
+WEZTERM_REMOTE_SSH     ssh command (default: ssh)
+EOF
+}
+
+# ------------------------------------------------------------ server script
+# Runs on the server via `bash -c`. It never reads stdin in the proxy and cli
+# modes before exec'ing wezterm, so mux protocol bytes the client sends early
+# wait in the channel instead of being lost.
+read -r -d '' REMOTE <<'REMOTE_EOF' || true
+set -euo pipefail
+mode=$1 root=$2; shift 2
+case $root in "~") root=$HOME ;; "~/"*) root=$HOME/${root#"~/"} ;; esac
+err() { printf 'wezterm-remote (server): %s\n' "$*" >&2; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+platform() {
+  local id="" ver=""
+  if [[ -r /etc/os-release ]]; then id=$(. /etc/os-release; echo "${ID:-}"); ver=$(. /etc/os-release; echo "${VERSION_ID:-}"); fi
+  case "$(uname -m) $id $ver" in
+    "x86_64 ubuntu 24.04") echo ubuntu24.04 ;;
+    *) echo "unsupported:$(uname -m)/$id/$ver" ;;
+  esac
+}
+
+# find_wezterm VERSION PKGVER: a wezterm binary of exactly this version
+find_wezterm() {
+  local c
+  for c in "$root"/versions/"$2"-*/bin/wezterm "$(command -v wezterm 2>/dev/null || true)"; do
+    [[ -n $c && -x $c ]] || continue
+    if [[ $("$c" --version 2>/dev/null) == "wezterm $1" ]]; then echo "$c"; return 0; fi
+  done
+  return 1
+}
+
+# Running mux servers of this user: "PID VERSION EXE"
+mux_servers() {
+  local p exe v
+  for p in /proc/[0-9]*; do
+    [[ -O $p ]] || continue
+    exe=$(readlink "$p/exe" 2>/dev/null) || continue
+    case $exe in */wezterm-mux-server | */wezterm-mux-server" (deleted)") ;; *) continue ;; esac
+    v=unknown
+    if [[ $exe != *" (deleted)" ]]; then v=$("$exe" --version 2>/dev/null | awk '{print $2}'); fi
+    echo "${p#/proc/} ${v:-unknown} $exe"
+  done
+}
+
+# Any process of this user running a WezTerm binary (by executable, not by
+# command line, which would also match this script).
+wezterm_procs() {
+  local p exe
+  for p in /proc/[0-9]*; do
+    [[ -O $p ]] || continue
+    exe=$(readlink "$p/exe" 2>/dev/null) || continue
+    case ${exe##*/} in wezterm | wezterm-gui | wezterm-mux-server | wezterm*" (deleted)") echo "${p#/proc/}" ;; esac
+  done
+}
+
+# Refuse (exit 87) if a mux server of another version holds the sessions.
+check_mux() {
+  local pid v exe bad=""
+  while read -r pid v exe; do
+    [[ $v == "$1" ]] || bad+="  pid $pid: $exe ($v)"$'\n'
+  done < <(mux_servers)
+  [[ -z $bad ]] && return 0
+  err "a wezterm-mux-server of a different version is running and holds your sessions:"
+  printf '%s' "$bad" >&2
+  err "this client needs $1. It was left running. Reconnect with a client of its version,"
+  err "or end it (and its sessions) when convenient: pkill -u \$USER -f wezterm-mux-server"
+  exit 87
+}
+
+install_dir() { # extracted bundle dir
+  WEZTERM_PORTABLE_ROOT=$root "$1"/wezterm-portable install "$1" >&2
+}
+lock() {
+  mkdir -p "$root"
+  if have flock; then exec 9>"$root/.lock"; flock 9; fi
+}
+tmpdir() { mktemp -d "$root/.incoming.XXXXXX"; }
+
+case $mode in
+  check) # VERSION PKGVER
+    echo "platform=$(platform)"
+    if p=$(find_wezterm "$1" "$2"); then echo "path=$p"; fi
+    if have curl; then echo fetch=curl; elif have wget; then echo fetch=wget; else echo fetch=none; fi
+    if have xz; then echo xz=yes; else echo xz=no; fi
+    ;;
+  fetch) # URL SHA256: download on the server (exit 3 if that is not possible)
+    url=$1 sum=$2 name=${1##*/}
+    lock; t=$(tmpdir); trap 'rm -rf "$t"' EXIT
+    if have curl; then curl -fsSL --connect-timeout 15 --retry 2 -o "$t/$name" "$url" || exit 3
+    elif have wget; then wget -q -T 15 -t 2 -O "$t/$name" "$url" || exit 3
+    else exit 3; fi
+    echo "$sum  $t/$name" | sha256sum -c --quiet - || { err "checksum mismatch: $name"; exit 1; }
+    mkdir "$t/x"; tar -C "$t/x" -xJf "$t/$name"
+    install_dir "$(echo "$t"/x/wezterm-pinned-*)"
+    ;;
+  receive) # FORMAT(xz|tar) [SHA256]: bundle on stdin
+    lock; t=$(tmpdir); trap 'rm -rf "$t"' EXIT
+    cat > "$t/bundle"
+    if [[ $1 == xz ]]; then
+      echo "$2  $t/bundle" | sha256sum -c --quiet - || { err "checksum mismatch after upload"; exit 1; }
+      mkdir "$t/x"; tar -C "$t/x" -xJf "$t/bundle"
+    else
+      mkdir "$t/x"; tar -C "$t/x" -xf "$t/bundle"
+    fi
+    install_dir "$(echo "$t"/x/wezterm-pinned-*)"
+    ;;
+  proxy|cli) # VERSION PKGVER [cli args]
+    v=$1 pv=$2; shift 2
+    p=$(find_wezterm "$v" "$pv") || { err "wezterm $v is not installed on this host"; exit 86; }
+    check_mux "$v"
+    if [[ $mode == proxy ]]; then exec "$p" cli --prefer-mux proxy; fi
+    exec "$p" cli --prefer-mux "$@"
+    ;;
+  status)
+    echo "platform: $(platform)"
+    echo "install dir: $root"
+    if [[ -x $root/current/wezterm-portable ]]; then
+      WEZTERM_PORTABLE_ROOT=$root "$root/current/wezterm-portable" list
+    else echo "  (nothing installed)"; fi
+    echo "running mux servers (pid version exe):"
+    mux_servers | sed 's/^/  /'
+    ;;
+  uninstall) # [--force]
+    if [[ -x $root/current/wezterm-portable ]]; then
+      WEZTERM_PORTABLE_ROOT=$root "$root/current/wezterm-portable" uninstall "$@" >&2
+    elif [[ -d $root ]]; then
+      rm -rf "$root"
+    fi
+    # WezTerm's own per-user files, once no WezTerm process of this user is left.
+    if [[ -z $(wezterm_procs) ]]; then
+      rm -rf "$HOME/.cache/wezterm"
+      if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then rm -rf "$XDG_RUNTIME_DIR/wezterm"; fi
+      d=$HOME/.local/share/wezterm   # runtime fallback when XDG_RUNTIME_DIR is unset
+      if [[ -d $d ]]; then
+        rm -f "$d"/sock "$d"/pid "$d"/log "$d"/*-log-*.txt
+        rmdir "$d" 2>/dev/null || true
+      fi
+    else
+      err "WezTerm processes are still running; left ~/.cache/wezterm and runtime files in place"
+    fi
+    echo "removed $root" >&2
+    ;;
+  *) err "unknown mode $mode"; exit 2 ;;
+esac
+REMOTE_EOF
+
+q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }   # quote for any POSIX-like remote shell
+
+# remote_cmd MODE ARGS...: the remote command line running the server script
+remote_cmd() {
+  local s a
+  s="bash -c $(q "$REMOTE") wezterm-remote $(q "$1") $(q "$RDIR")"
+  shift
+  for a in "$@"; do s+=" $(q "$a")"; done
+  printf '%s' "$s"
+}
+
+# ------------------------------------------------------------ client side
+local_version() {
+  local w=$SELF_DIR/wezterm
+  [[ -x $w ]] || w=$(command -v wezterm) || die "wezterm not found"
+  "$w" --version | awk '{print $2}'
+}
+
+host_arg() {
+  HOST=${1:-}
+  [[ -n $HOST && $HOST != -* ]] || { usage; exit 2; }
+}
+
+fetch_text() { # URL-or-path
+  if [[ -d $ASSETS && $1 != http* ]]; then cat "$1"; else curl -fsSL --retry 3 "$1"; fi
+}
+
+# resolve_asset LABEL: sets ASSET_NAME ASSET_SUM ASSET_SRC (URL or file)
+resolve_asset() {
+  local label=$1 base sums line tags tag
+  if [[ -n $ASSETS ]]; then
+    base=${ASSETS%/}
+  else
+    tags=$(curl -fsSL --retry 3 "https://api.github.com/repos/$REPO/releases?per_page=100") \
+      || die "cannot list releases of $REPO (network?)"
+    tag=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' <<<"$tags" | grep -m1 -F "$VERSION-" || true)
+    [[ -n $tag ]] || die "no release of $REPO contains wezterm $VERSION"
+    base=https://github.com/$REPO/releases/download/$tag
+  fi
+  sums=$(fetch_text "$base/SHA256SUMS") || die "cannot read $base/SHA256SUMS"
+  line=$(grep -E "  wezterm-pinned-${PKGVER//./\\.}-[0-9]+-$label-x86_64-portable\.tar\.xz\$" <<<"$sums" | tail -n1 || true)
+  [[ -n $line ]] || die "no $label bundle for wezterm $VERSION in $base"
+  ASSET_SUM=${line%% *}; ASSET_NAME=${line##* }; ASSET_SRC=$base/$ASSET_NAME
+}
+
+# Local verified copy of the bundle (for uploading).
+local_bundle() {
+  local f=$CACHE/$ASSET_NAME
+  mkdir -p "$CACHE"
+  if [[ ! -f $f ]] || ! echo "$ASSET_SUM  $f" | sha256sum -c --quiet - 2>/dev/null; then
+    msg "downloading $ASSET_NAME on this machine"
+    if [[ $ASSET_SRC == http* ]]; then curl -fsSL --retry 3 -o "$f.part" "$ASSET_SRC" || die "download failed: $ASSET_SRC"
+    else cp "$ASSET_SRC" "$f.part"; fi
+    echo "$ASSET_SUM  $f.part" | sha256sum -c --quiet - || { rm -f "$f.part"; die "checksum mismatch: $ASSET_NAME"; }
+    mv -f "$f.part" "$f"
+  fi
+  echo "$f"
+}
+
+# ensure: make sure the server has VERSION; sets REMOTE_PATH.
+ensure() {
+  local info platform fetch xz rc f
+  info=$($SSH -n -T "$HOST" "$(remote_cmd check "$VERSION" "$PKGVER")") || die "ssh $HOST failed"
+  platform=$(sed -n 's/^platform=//p' <<<"$info")
+  REMOTE_PATH=$(sed -n 's/^path=//p' <<<"$info")
+  if [[ -n $REMOTE_PATH ]]; then return 0; fi
+  [[ $platform != unsupported:* ]] || die "$HOST: unsupported server platform ${platform#unsupported:} (supported: Ubuntu 24.04 x86-64)"
+  fetch=$(sed -n 's/^fetch=//p' <<<"$info"); xz=$(sed -n 's/^xz=//p' <<<"$info")
+  resolve_asset "$platform"
+  msg "installing $ASSET_NAME on $HOST"
+  rc=3
+  if [[ $ASSET_SRC == http* && $fetch != none && $xz == yes ]]; then
+    # (stdout -> stderr: in proxy mode stdout is the mux protocol stream)
+    rc=0; $SSH -n -T "$HOST" "$(remote_cmd fetch "$ASSET_SRC" "$ASSET_SUM")" >&2 || rc=$?
+    if ((rc == 0)); then msg "downloaded on $HOST"; elif ((rc != 3)); then die "installation on $HOST failed"; fi
+  fi
+  if ((rc == 3)); then
+    f=$(local_bundle)
+    msg "uploading to $HOST"
+    if [[ $xz == yes ]]; then
+      $SSH -T "$HOST" "$(remote_cmd receive xz "$ASSET_SUM")" < "$f" >&2 || die "upload/installation failed"
+    else
+      xz -dc "$f" | $SSH -T "$HOST" "$(remote_cmd receive tar)" >&2 || die "upload/installation failed"
+    fi
+  fi
+  info=$($SSH -n -T "$HOST" "$(remote_cmd check "$VERSION" "$PKGVER")") || die "ssh $HOST failed"
+  REMOTE_PATH=$(sed -n 's/^path=//p' <<<"$info")
+  [[ -n $REMOTE_PATH ]] || die "installation on $HOST did not produce a working wezterm $VERSION"
+}
+
+# Remembers that HOST had VERSION installed, so a normal connect is a single
+# ssh connection (the server re-checks anyway and reports exit 86 if not).
+stamp() { echo "$CACHE/hosts/$(printf '%s|%s' "$HOST" "$RDIR" | sha256sum | cut -c1-16)"; }
+
+# Run MODE (proxy|cli) in one ssh connection; install first when the host is
+# not known to have this version (or no longer has it).
+connect() {
+  local mode=$1 s rc=0; shift
+  s=$(stamp)
+  if [[ $(cat "$s" 2>/dev/null) != "$VERSION" ]]; then
+    ensure
+    mkdir -p "$(dirname "$s")"; echo "$VERSION" > "$s"
+  fi
+  $SSH -T "$HOST" "$(remote_cmd "$mode" "$VERSION" "$PKGVER" "$@")" || rc=$?
+  if ((rc == 86)); then
+    rm -f "$s"
+    if [[ $mode == cli ]]; then ensure; echo "$VERSION" > "$s"; exec $SSH -T "$HOST" "$(remote_cmd cli "$VERSION" "$PKGVER" "$@")"; fi
+    msg "the server install disappeared; reconnect to reinstall it"
+  fi
+  exit "$rc"
+}
+
+cmd=${1:-}; shift || true
+case $cmd in
+  -h|--help|help|"") usage; exit 0 ;;
+esac
+host_arg "${1:-}"; shift
+VERSION=$(local_version)
+PKGVER=${VERSION//-/.}
+
+case $cmd in
+  proxy) connect proxy ;;
+  cli) connect cli "$@" ;;
+  install) ensure; mkdir -p "$(dirname "$(stamp)")"; echo "$VERSION" > "$(stamp)"; echo "$REMOTE_PATH" ;;
+  status) $SSH -n -T "$HOST" "$(remote_cmd status)" ;;
+  uninstall) rm -f "$(stamp)"; $SSH -n -T "$HOST" "$(remote_cmd uninstall "$@")" ;;
+  *) usage; exit 2 ;;
+esac

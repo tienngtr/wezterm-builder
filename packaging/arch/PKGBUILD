@@ -9,7 +9,8 @@ url='https://github.com/wezterm/wezterm'
 license=('MIT')
 # shellcheck disable=SC2206
 depends=(${WZ_DEPENDS})
-optdepends=('ttf-nerd-fonts-symbols-mono: system Nerd Font symbols (a copy is built in)')
+optdepends=('ttf-nerd-fonts-symbols-mono: system Nerd Font symbols (a copy is built in)'
+            'openssh: wezterm-remote (automatic server deployment over SSH)')
 provides=('wezterm')
 conflicts=('wezterm' 'wezterm-git' 'wezterm-nightly-bin' 'wezterm-bin')
 # Binaries are already stripped by the build; no debug package.
