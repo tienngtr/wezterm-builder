@@ -109,6 +109,10 @@ the Arch client (`wezterm-remote` can upload) or a manual install. Options:
 `remote_address` (host[:port] or a `%USERPROFILE%\.ssh\config` alias),
 `username`, `dir`, `assets`, `domain` (extra SshDomain fields); see the file.
 
+On a VM or machine without a GPU driver, WezTerm may refuse to start with
+"The OpenGL implementation is too old"; add `config.front_end = 'Software'`
+(CPU rendering with the Mesa copy in the zip; automatic under Remote Desktop).
+
 Files written outside the folder (delete them to leave no trace):
 `%USERPROFILE%\.local\share\wezterm` (logs, the GUI's socket) and
 `%LOCALAPPDATA%\wezterm` (cache), plus `%USERPROFILE%\.ssh\known_hosts`

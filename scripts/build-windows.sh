@@ -76,6 +76,10 @@ config.ssh_domains = {
   remote.ssh_domain('myserver', { remote_address = 'server.example.com', username = 'me' }),
 }
 
+-- Only if it fails with "The OpenGL implementation is too old" (VMs and machines
+-- without a GPU driver): render on the CPU with the bundled Mesa.
+-- config.front_end = 'Software'
+
 -- Optional: open the remote session directly when starting wezterm-gui.exe
 -- config.default_gui_startup_args = { 'connect', 'myserver' }
 
