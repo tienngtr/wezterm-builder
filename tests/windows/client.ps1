@@ -52,9 +52,9 @@ foreach ($f in 'wezterm.exe', 'wezterm-gui.exe', 'wezterm-mux-server.exe', 'stri
   if (-not (Test-Path (Join-Path $dir $f))) { Fail "missing $f in the zip" }
 }
 $wez = Join-Path $dir 'wezterm.exe'
-foreach ($exe in 'wezterm.exe', 'wezterm-mux-server.exe') {
-  $v = (& (Join-Path $dir $exe) --version | Out-String).Trim()
-  if ($v -ne "wezterm $expected") { Fail "$exe --version: '$v' (expected 'wezterm $expected')" }
+foreach ($exe in 'wezterm', 'wezterm-mux-server') {
+  $v = (& (Join-Path $dir "$exe.exe") --version | Out-String).Trim()
+  if ($v -ne "$exe $expected") { Fail "$exe.exe --version: '$v' (expected '$exe $expected')" }
 }
 Pass "portable zip unpacked, binaries report wezterm $expected"
 $zipFiles = Get-ChildItem $dir -Recurse -File | ForEach-Object { $_.FullName.Substring($dir.Length) } | Sort-Object
