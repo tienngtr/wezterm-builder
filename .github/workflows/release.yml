@@ -1,20 +1,14 @@
 name: release
-run-name: "release: ${{ inputs.platforms }} (${{ inputs.reason }})"
+run-name: "release (${{ inputs.reason }})"
 
-# Builds the selected platforms from the pinned upstream revision, reuses the
-# other platform's assets from the latest release, validates the complete set
-# together and publishes it as one new release. Nothing is published unless
-# every test passes.
+# Builds every platform from the pinned upstream revision with one shared
+# packaging revision, validates the complete set together and publishes it as
+# one new release. Nothing is published unless every test passes.
 on:
   workflow_dispatch:
     inputs:
-      platforms:
-        description: Platforms to rebuild (others are reused from the latest release)
-        type: choice
-        options: [all, arch, ubuntu]
-        default: all
       upstream_ref:
-        description: "Full builds only: upstream branch, tag or SHA to build and pin (empty = upstream.env)"
+        description: "Upstream branch, tag or SHA to build and pin (empty = upstream.env)"
         type: string
         default: ""
       reason:
@@ -27,7 +21,6 @@ on:
         default: true
   workflow_call:
     inputs:
-      platforms: { type: string, default: all }
       upstream_ref: { type: string, default: "" }
       reason: { type: string, default: automated }
       publish: { type: boolean, default: true }
@@ -45,38 +38,23 @@ jobs:
     outputs:
       upstream_commit: ${{ steps.plan.outputs.upstream_commit }}
       upstream_version: ${{ steps.plan.outputs.upstream_version }}
-      arch_rev: ${{ steps.plan.outputs.arch_rev }}
-      ubuntu_rev: ${{ steps.plan.outputs.ubuntu_rev }}
+      revision: ${{ steps.plan.outputs.revision }}
       tag: ${{ steps.plan.outputs.tag }}
       base_tag: ${{ steps.plan.outputs.base_tag }}
       pin_changed: ${{ steps.plan.outputs.pin_changed }}
-      build_arch: ${{ steps.plan.outputs.build_arch }}
-      build_ubuntu: ${{ steps.plan.outputs.build_ubuntu }}
-      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          PLATFORMS: ${{ inputs.platforms }}
           UPSTREAM_REF: ${{ inputs.upstream_ref }}
         run: python3 scripts/release.py plan
-      - id: matrix
-        env:
-          BUILD_ARCH: ${{ steps.plan.outputs.build_arch }}
-          BUILD_UBUNTU: ${{ steps.plan.outputs.build_ubuntu }}
-        run: |
-          m='[]'
-          [[ $BUILD_ARCH == true ]] && m=$(jq -c '. + [{"platform":"arch","image":"archlinux:latest"}]' <<<"$m")
-          [[ $BUILD_UBUNTU == true ]] && m=$(jq -c '. + [{"platform":"ubuntu","image":"ubuntu:24.04"}]' <<<"$m")
-          echo "matrix=$m" >> "$GITHUB_OUTPUT"
       - name: Summary
         run: |
           {
             echo "### Release plan"
             echo "- upstream: \`${{ steps.plan.outputs.upstream_version }}\` (${{ steps.plan.outputs.upstream_commit }})"
             echo "- tag: \`${{ steps.plan.outputs.tag }}\` (base: \`${{ steps.plan.outputs.base_tag || 'none' }}\`)"
-            echo "- rebuilding: arch=${{ steps.plan.outputs.build_arch }} ubuntu=${{ steps.plan.outputs.build_ubuntu }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
   build:
@@ -84,7 +62,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        include:
+          - { platform: arch, image: "archlinux:latest" }
+          - { platform: ubuntu, image: "ubuntu:24.04" }
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     container: ${{ matrix.image }}
@@ -101,8 +81,7 @@ jobs:
         run: bash scripts/fetch-source.sh "${{ needs.plan.outputs.upstream_commit }}" "$RUNNER_TEMP/src"
       - name: Build and package
         env:
-          ARCH_REV: ${{ needs.plan.outputs.arch_rev }}
-          UBUNTU_REV: ${{ needs.plan.outputs.ubuntu_rev }}
+          REVISION: ${{ needs.plan.outputs.revision }}
           BUILD_IMAGE: ${{ matrix.image }}
         run: bash scripts/build.sh "${{ matrix.platform }}" "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@v7
@@ -129,10 +108,7 @@ jobs:
           UPSTREAM_COMMIT: ${{ needs.plan.outputs.upstream_commit }}
           UPSTREAM_VERSION: ${{ needs.plan.outputs.upstream_version }}
           REASON: ${{ inputs.reason }}
-          BUILD_ARCH: ${{ needs.plan.outputs.build_arch }}
-          BUILD_UBUNTU: ${{ needs.plan.outputs.build_ubuntu }}
-          ARCH_REV: ${{ needs.plan.outputs.arch_rev }}
-          UBUNTU_REV: ${{ needs.plan.outputs.ubuntu_rev }}
+          REVISION: ${{ needs.plan.outputs.revision }}
         run: python3 scripts/release.py assemble built dist/assets
       - uses: actions/upload-artifact@v7
         with:
@@ -190,7 +166,7 @@ jobs:
           retry 3 gh release edit "$TAG" --draft=false --latest
           echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
       - name: Record the new upstream pin
-        if: needs.plan.outputs.pin_changed == 'true' && inputs.platforms == 'all'
+        if: needs.plan.outputs.pin_changed == 'true'
         env:
           COMMIT: ${{ needs.plan.outputs.upstream_commit }}
         run: |

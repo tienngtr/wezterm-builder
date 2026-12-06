@@ -11,7 +11,7 @@
 | `scripts/wezterm-portable` | Rootless install/upgrade/rollback/uninstall manager shipped in every bundle. |
 | `scripts/wezterm-remote` | Client helper (Arch package, tarball and AppImage): installs the matching rootless server on SSH hosts and proxies the mux protocol. Contains the server-side script it runs over ssh. |
 | `scripts/package-appimage.sh`, `scripts/appimage-libs.sh`, `packaging/appimage/AppRun` | AppImage from the Arch stage tree: bundled-library selection, RUNPATH patching, pinned type2 runtime. |
-| `scripts/release.py` | Release planning (versions/revisions) and assembly (merging rebuilt and reused assets, manifest, checksums). |
+| `scripts/release.py` | Release planning (upstream version, revision) and assembly (manifest, checksums, notes). |
 | `tests/run.sh <suite> <assets>` | Runs one test suite in fresh containers; `tests/compat.sh` is the weekly check. |
 | `tests/repack.sh <assets> <out>` | Local development: rebuilds all packages from an existing release's stage trees with the current packaging scripts (no compilation), for testing packaging changes in minutes. |
 
@@ -19,36 +19,35 @@
 
 * **Upstream version**: wezterm's own `YYYYMMDD-HHMMSS-hash` for the pinned commit
   (what `wezterm --version` prints). Package version: same with `.` separators.
-* **Packaging revision**: per platform (`pkgrel` on Arch, Debian revision on Ubuntu).
-  Resets to 1 when the upstream commit changes; incremented only for the
-  platform being rebuilt.
-* **Release tag**: `<upstream version>-arch<A>-ubuntu<U>`. Each release contains
-  the full current set; assets of a platform that was not rebuilt are copied
-  unchanged from the previous release (their `built_in_release` in
-  `manifest.json` says where they were built). The newest release is always
-  marked *Latest*.
+* **Packaging revision**: one number shared by all platforms (`pkgrel` on Arch,
+  Debian revision on Ubuntu, suffix of bundles and the AppImage). Resets to 1
+  when the upstream commit changes, otherwise +1 per release. Every release
+  rebuilds every platform, so the numbers never diverge (an Arch-only fix also
+  produces an identical-content Ubuntu build with the new number; that costs
+  only CI time, and `wezterm-remote` does not reinstall servers for it since it
+  matches on the upstream version).
+* **Release tag**: `<upstream version>-<revision>`. Releases before 2026-12-06
+  used `<upstream version>-arch<A>-ubuntu<U>` with per-platform revisions; the
+  first shared revision continues from the higher one. The newest release is
+  always marked *Latest*.
 
 ## Workflows
 
 **release** (Actions → release → Run workflow):
 
-* `platforms`: `all`, `arch` or `ubuntu`. Partial rebuilds always keep the
-  upstream commit of the latest release.
-* `upstream_ref`: (only with `all`) branch, tag or SHA to build; after a
-  successful publish the workflow commits the new SHA to `upstream.env`.
+* `upstream_ref`: branch, tag or SHA to build; after a successful publish the
+  workflow commits the new SHA to `upstream.env`. Empty: the pinned commit.
 * `publish`: uncheck to build and test without releasing.
 
-Pipeline: plan → build (one container job per rebuilt platform, no
-duplicated compilation) → assemble (adds reused assets from the latest
-release) → test (6 suites in parallel, fresh containers) → publish (draft,
+Pipeline: plan → build (one container job per platform, no duplicated
+compilation) → assemble → test (8 suites in parallel, fresh containers) → publish (draft,
 upload, attest provenance, then mark latest). Any failure stops before
 publishing.
 
 CLI equivalents:
 
 ```sh
-gh workflow run release.yml -R tienngtr/wezterm-builder                       # full, pinned commit
-gh workflow run release.yml -R tienngtr/wezterm-builder -f platforms=arch     # Arch-only rebuild
+gh workflow run release.yml -R tienngtr/wezterm-builder                       # rebuild, pinned commit
 gh workflow run release.yml -R tienngtr/wezterm-builder -f upstream_ref=<sha> # upgrade upstream
 ```
 
@@ -59,18 +58,18 @@ and runs `arch-native`, `arch-portable`, `arch-appimage` and `e2e-native` on a f
 | Verdict | Meaning | Action |
 |---|---|---|
 | compatible | all passed | none |
-| incompatible | missing/unresolvable library, unsatisfiable dependency or symbol error, reproduced on a second fresh run | calls **release** with `platforms=arch` (new pkgrel, same upstream) |
+| incompatible | missing/unresolvable library, unsatisfiable dependency or symbol error, reproduced on a second fresh run | calls **release** (new shared revision, same upstream) |
 | inconclusive | network/mirror failures persisted through retries | warning only; next week retries |
 | failed | other test failures | workflow fails (e-mail notification); investigate |
 
-Use `force_rebuild` to rebuild Arch manually from this workflow.
+Use `force_rebuild` to rebuild manually from this workflow.
 
 ## Changing the pinned upstream revision
 
 1. Pick a commit whose upstream Linux CI is green
    (`gh api repos/wezterm/wezterm/commits/<sha>/check-runs`).
 2. Either run **release** with `upstream_ref=<sha>`, or edit `upstream.env`,
-   push, and run **release** with `platforms=all`.
+   push, and run **release**.
 3. After the release, upgrade both client and server, then restart the mux
    server when convenient (old servers keep running the old version).
 
@@ -141,8 +140,8 @@ Run locally (Docker or Podman): `DOCKER=podman tests/run.sh e2e-native <dir-with
   `ci/windows-installer.iss`) and a platform key in `scripts/release.py`.
 * GUI tests use Xvfb with Mesa software rendering; Wayland and real GPUs are
   not exercised.
-* The weekly check only covers Arch. Ubuntu 24.04 is a stable release; rebuild
-  it manually if ever needed (`platforms=ubuntu`).
+* The weekly check only covers Arch. Ubuntu 24.04 is a stable release; run
+  **release** manually if it ever needs a rebuild.
 * Native packages conflict with `extra/wezterm` (same file paths).
 * Upgrading never restarts a running mux server; it keeps the old version until
   restarted manually.

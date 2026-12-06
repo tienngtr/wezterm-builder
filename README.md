@@ -10,7 +10,7 @@ multiplexing setup, built from one pinned upstream commit:
 
 Every [release](https://github.com/tienngtr/wezterm-builder/releases/latest) contains
 the complete, tested set for both platforms, plus `SHA256SUMS`, `manifest.json`
-(upstream commit, per-platform packaging revision, build environment) and GitHub
+(upstream commit, packaging revision, build environment) and GitHub
 build-provenance attestations. **Client and server must run the same upstream
 version**; taking both from the latest release (or letting `wezterm-remote`
 pick the server) guarantees it.
@@ -205,8 +205,9 @@ wezterm --version                     # client
 wezterm-remote status myserver        # server (or: ssh server wezterm --version)
 ```
 
-The strings must be identical (`wezterm YYYYMMDD-HHMMSS-hash`); packaging
-revisions (`-1`, `-2`, …) may differ. Upgrades never stop running mux servers:
+The strings must be identical (`wezterm YYYYMMDD-HHMMSS-hash`). Every release
+rebuilds both platforms with one packaging revision, so client and server files
+of a release always carry the same suffix (`…-1`, `…-2`, …). Upgrades never stop running mux servers:
 the packages have no maintainer scripts and rootless versions are installed
 side by side. A running mux server keeps its version until restarted, and a
 client of another version cannot attach to it (`wezterm-remote` says so).

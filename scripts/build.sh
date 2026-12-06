@@ -5,7 +5,7 @@
 # ubuntu:24.04). Compiles once, assembles a prefix-independent staging tree,
 # then produces both the native package and the portable bundle from it.
 #
-# Env: ARCH_REV / UBUNTU_REV (packaging revision), GITHUB_* (provenance).
+# Env: REVISION (packaging revision, shared by all platforms), GITHUB_* (provenance).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
@@ -16,12 +16,10 @@ export CARGO_NET_RETRY=10 CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
 
 case $platform in
   arch)
-    rev=${ARCH_REV:?}
     crates=(wezterm wezterm-gui wezterm-mux-server strip-ansi-escapes)
     features=(--features wezterm-gui/distro-defaults)
     ;;
   ubuntu)
-    rev=${UBUNTU_REV:?}
     # Headless: no wezterm-gui, so no GUI libraries are linked or required.
     crates=(wezterm wezterm-mux-server strip-ansi-escapes)
     features=()
@@ -29,6 +27,7 @@ case $platform in
   *) die "unknown platform $platform" ;;
 esac
 
+rev=${REVISION:?}
 upstream_version=$(cat "$src/.tag")
 pkgver=$(pkg_version_of "$upstream_version")
 
