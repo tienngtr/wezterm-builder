@@ -1,0 +1,2 @@
+# LF everywhere, also in Windows checkouts (scripts run in WSL/containers).
+* text=auto eol=lf
