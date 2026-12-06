@@ -12,6 +12,10 @@ repo=${UPSTREAM_REPO:-https://github.com/wezterm/wezterm.git}
 rm -rf "$dest"; mkdir -p "$dest"; cd "$dest"
 git init -q
 git config advice.detachedHead false
+# Byte-identical sources on every platform (Windows runners default to CRLF
+# conversion); long paths for deep submodule trees on Windows.
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=false \
+  GIT_CONFIG_KEY_1=core.longpaths GIT_CONFIG_VALUE_1=true
 git remote add origin "$repo"
 retry 5 git fetch -q --depth 1 origin "$commit"
 git checkout -q FETCH_HEAD

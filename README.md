@@ -6,6 +6,7 @@ multiplexing setup, built from one pinned upstream commit:
 | Target | Native package | Rootless |
 |---|---|---|
 | Arch Linux x86-64 (GUI client) | `wezterm-pinned-<ver>-<rel>-x86_64.pkg.tar.zst` | `wezterm-pinned-<ver>-<rel>-x86_64.AppImage`, `wezterm-pinned-<ver>-<rel>-arch-x86_64-portable.tar.xz` |
+| Windows x86-64 (GUI client, portable) | | `wezterm-pinned-<ver>-<rel>-windows-x86_64.zip` (unzip and run) |
 | Ubuntu 24.04 x86-64 (headless mux server) | `wezterm-pinned-headless_<ver>-<rel>_amd64.deb` | `wezterm-pinned-<ver>-<rel>-ubuntu24.04-x86_64-portable.tar.xz` (installed automatically by `wezterm-remote`) |
 
 Every [release](https://github.com/tienngtr/wezterm-builder/releases/latest) contains
@@ -72,6 +73,46 @@ starts the GUI; any `wezterm` subcommand works, e.g. `… cli list`).
 * Upgrade: download the new file. Roll back: keep the old one. Uninstall: delete it.
 
 **Rootless tarball** (alternative to the AppImage): see [Rootless bundles](#rootless-bundles).
+
+## Windows client (portable, no installation)
+
+For working on the server from a Windows machine, including one you cannot
+install software on: unzip `wezterm-pinned-<ver>-<rel>-windows-x86_64.zip`
+anywhere (a USB drive works) and run `wezterm-gui.exe`. No VC++ runtime or
+other software is needed.
+
+1. Rename `wezterm.lua.example` (in the unzipped folder) to `wezterm.lua` and
+   set your server; a `wezterm.lua` next to `wezterm.exe` takes precedence
+   over `%USERPROFILE%\.wezterm.lua`:
+
+   ```lua
+   local wezterm = require 'wezterm'
+   local remote = dofile(wezterm.executable_dir .. '/wezterm_remote.lua')
+   local config = wezterm.config_builder()
+   config.ssh_domains = {
+     remote.ssh_domain('myserver', { remote_address = 'server.example.com', username = 'me' }),
+   }
+   -- config.default_gui_startup_args = { 'connect', 'myserver' }  -- connect on start
+   return config
+   ```
+
+2. `wezterm-gui.exe connect myserver`. You get the same sessions as from the
+   Arch client.
+
+`wezterm_remote.lua` makes an SSH domain whose remote command is the same
+server script `wezterm-remote` uses, over WezTerm's built-in SSH client
+(so password prompts and host-key confirmation work in the window; no
+OpenSSH needed). If the server lacks the matching version, the server
+downloads it from this repository's release itself (SHA-256 checked) into
+`~/.wezterm-server`; a server without internet access needs one connect from
+the Arch client (`wezterm-remote` can upload) or a manual install. Options:
+`remote_address` (host[:port] or a `%USERPROFILE%\.ssh\config` alias),
+`username`, `dir`, `assets`, `domain` (extra SshDomain fields); see the file.
+
+Files written outside the folder (delete them to leave no trace):
+`%USERPROFILE%\.local\share\wezterm` (logs, the GUI's socket) and
+`%LOCALAPPDATA%\wezterm` (cache), plus `%USERPROFILE%\.ssh\known_hosts`
+entries if you accept host keys.
 
 ## Connect to a server
 

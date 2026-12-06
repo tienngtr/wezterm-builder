@@ -11,6 +11,8 @@
 | `scripts/wezterm-portable` | Rootless install/upgrade/rollback/uninstall manager shipped in every bundle. |
 | `scripts/wezterm-remote` | Client helper (Arch package, tarball and AppImage): installs the matching rootless server on SSH hosts and proxies the mux protocol. Contains the server-side script it runs over ssh. |
 | `scripts/package-appimage.sh`, `scripts/appimage-libs.sh`, `packaging/appimage/AppRun` | AppImage from the Arch stage tree: bundled-library selection, RUNPATH patching, pinned type2 runtime. |
+| `scripts/build-windows.sh` | Windows client (Git Bash on a GitHub Windows runner): compiles, checks that only Windows' own DLLs are imported, produces the portable zip. |
+| `scripts/gen-remote-lua.sh` | Generates `wezterm_remote.lua` for the Windows zip from the server script embedded in `wezterm-remote`. |
 | `scripts/release.py` | Release planning (upstream version, revision) and assembly (manifest, checksums, notes). |
 | `tests/run.sh <suite> <assets>` | Runs one test suite in fresh containers; `tests/compat.sh` is the weekly check. |
 | `tests/repack.sh <assets> <out>` | Local development: rebuilds all packages from an existing release's stage trees with the current packaging scripts (no compilation), for testing packaging changes in minutes. |
@@ -39,8 +41,9 @@
   workflow commits the new SHA to `upstream.env`. Empty: the pinned commit.
 * `publish`: uncheck to build and test without releasing.
 
-Pipeline: plan → build (one container job per platform, no duplicated
-compilation) → assemble → test (8 suites in parallel, fresh containers) → publish (draft,
+Pipeline: plan → build (Arch and Ubuntu containers, Windows runner; no
+duplicated compilation) → assemble → test (8 container suites in parallel,
+plus the Windows suite) → publish (draft,
 upload, attest provenance, then mark latest). Any failure stops before
 publishing.
 
@@ -83,6 +86,7 @@ Use `force_rebuild` to rebuild manually from this workflow.
 | `ubuntu-portable` | as `arch-portable`, headless |
 | `arch-appimage` | only the AppImage's declared host deps (no libgit2); runs via FUSE (falls back to extract-and-run where the container forbids FUSE, reported as SKIP); binaries resolve, libgit2/OpenSSL from the image; GUI smoke; portable config used; `wezterm-remote` on the panes' PATH; no AppImage variables leak into panes; writes nothing in `$HOME` except `~/.cache/wezterm` |
 | `e2e-auto` | Ubuntu server without WezTerm; Arch client with `wezterm-remote`: first connect installs (downloaded on the server), remote pane, later connects silent, GUI via `unix_domains.proxy_command`, server footprint limited to `~/.wezterm-server`, `~/.cache/wezterm`, `/run/user`; a mux server of another version is reported and left running; upload fallback; uninstall restores the server home |
+| `windows` (`windows-test.yml`, Windows runner) | portable zip runs unpacked (no installation); versions; Ubuntu 24.04 sshd in WSL without WezTerm; GUI connects through `wezterm_remote.lua`'s SSH domain: the server installs the matching version by itself (from a local mirror), input typed through the GUI reaches the remote shell and output comes back; GUI exit keeps the session; a second connect re-attaches the same pane without reinstalling; files written on Windows limited to the folder, `%USERPROFILE%\.local\share\wezterm`, `%LOCALAPPDATA%\wezterm` |
 | `ubuntu-logind` | (Podman, not in CI) systemd/logind/sshd as on a real server: the mux server and its `/run/user` socket survive logout without linger |
 | `e2e-native` / `e2e-portable` | Ubuntu sshd container with the deb / rootless bundle; Arch client: version equality, remote pane via mux protocol over SSH, command execution, disconnect, reconnect to the same pane/shell PID/scrollback, then the GUI (`wezterm connect`, SSH domain) attaches the existing remote pane, drives it, disconnects, session persists |
 
@@ -135,9 +139,10 @@ Run locally (Docker or Podman): `DOCKER=podman tests/run.sh e2e-native <dir-with
   non-interactive SSH authentication for the GUI, and never replaces a running
   mux server of another version.
 
-* x86-64 only. Windows is not built; adding it means a `windows` entry in the
-  build matrix running upstream's `ci/deploy.sh`-style packaging (zip +
-  `ci/windows-installer.iss`) and a platform key in `scripts/release.py`.
+* x86-64 only. Windows: portable zip only (no installer, no winget). macOS is
+  not built.
+* The Windows GUI test runs on a runner without a GPU; real GPUs, password
+  authentication and the Windows ssh-agent are not exercised.
 * GUI tests use Xvfb with Mesa software rendering; Wayland and real GPUs are
   not exercised.
 * The weekly check only covers Arch. Ubuntu 24.04 is a stable release; run

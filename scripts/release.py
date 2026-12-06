@@ -26,7 +26,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-PLATFORMS = ("arch", "ubuntu")
+PLATFORMS = ("arch", "ubuntu", "windows")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -194,7 +194,8 @@ def assemble():
         notes += ["", f"Reason: {manifest['reason']}"]
     notes += ["", "All assets were validated together (native, rootless and AppImage installs, headless, "
               "GUI smoke, SSH multiplexing end-to-end tests including automatic server deployment "
-              "with `wezterm-remote`) before publishing. See `manifest.json` for provenance "
+              "with `wezterm-remote`, and the portable Windows client against an Ubuntu 24.04 "
+              "server in WSL) before publishing. See `manifest.json` for provenance "
               "and `SHA256SUMS` for checksums.",
               "", "Install instructions: see the repository README."]
     (out.parent / "notes.md").write_text("\n".join(notes) + "\n")

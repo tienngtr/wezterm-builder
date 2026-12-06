@@ -120,6 +120,50 @@ lock() {
 }
 tmpdir() { mktemp -d "$root/.incoming.XXXXXX"; }
 
+# download URL [FILE]: to FILE, or to stdout
+download() {
+  if have curl; then curl -fsSL --connect-timeout 15 --retry 2 ${2:+-o "$2"} "$1"
+  elif have wget; then wget -q -T 15 -t 2 -O "${2:--}" "$1"
+  else return 1; fi
+}
+
+# fetch_install URL SHA256: download on the server, verify, install.
+# Exit 3 if the server cannot download. Runs in a subshell so the lock, the
+# temporary directory and its cleanup end with it.
+fetch_install() (
+  url=$1 sum=$2 name=${1##*/}
+  have xz || exit 3
+  lock; t=$(tmpdir); trap 'rm -rf "$t"' EXIT
+  download "$url" "$t/$name" || exit 3
+  echo "$sum  $t/$name" | sha256sum -c --quiet - || { err "checksum mismatch: $name"; exit 1; }
+  mkdir "$t/x"; tar -C "$t/x" -xJf "$t/$name"
+  install_dir "$(echo "$t"/x/wezterm-pinned-*)"
+)
+
+# auto_install VERSION PKGVER SOURCE: install the matching bundle found by the
+# server itself. SOURCE is a GitHub repository (owner/name) whose releases are
+# searched for VERSION, or a base URL holding the assets and SHA256SUMS. Used
+# by clients without client-side logic (the Windows Lua module).
+auto_install() {
+  local plat base list tag sums line
+  plat=$(platform)
+  [[ $plat != unsupported:* ]] || { err "unsupported server platform ${plat#unsupported:} (supported: Ubuntu 24.04 x86-64)"; return 1; }
+  case $3 in
+    http://*|https://*) base=${3%/} ;;
+    */*)
+      list=$(download "https://api.github.com/repos/$3/releases?per_page=100") || { err "cannot list releases of $3"; return 1; }
+      tag=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' <<<"$list" | grep -F "$1-" | head -n1 || true)
+      [[ -n $tag ]] || { err "no release of $3 contains wezterm $1"; return 1; }
+      base=https://github.com/$3/releases/download/$tag ;;
+    *) err "invalid source $3"; return 1 ;;
+  esac
+  sums=$(download "$base/SHA256SUMS") || { err "cannot read $base/SHA256SUMS"; return 1; }
+  line=$(grep -E "  wezterm-pinned-${2//./\\.}-[0-9]+-$plat-x86_64-portable\.tar\.xz\$" <<<"$sums" | tail -n1 || true)
+  [[ -n $line ]] || { err "no $plat bundle for wezterm $1 in $base"; return 1; }
+  err "installing ${line##* } into $root"
+  fetch_install "$base/${line##* }" "${line%% *}" >&2 || { err "installation failed"; return 1; }
+}
+
 case $mode in
   check) # VERSION PKGVER
     echo "platform=$(platform)"
@@ -128,14 +172,7 @@ case $mode in
     if have xz; then echo xz=yes; else echo xz=no; fi
     ;;
   fetch) # URL SHA256: download on the server (exit 3 if that is not possible)
-    url=$1 sum=$2 name=${1##*/}
-    lock; t=$(tmpdir); trap 'rm -rf "$t"' EXIT
-    if have curl; then curl -fsSL --connect-timeout 15 --retry 2 -o "$t/$name" "$url" || exit 3
-    elif have wget; then wget -q -T 15 -t 2 -O "$t/$name" "$url" || exit 3
-    else exit 3; fi
-    echo "$sum  $t/$name" | sha256sum -c --quiet - || { err "checksum mismatch: $name"; exit 1; }
-    mkdir "$t/x"; tar -C "$t/x" -xJf "$t/$name"
-    install_dir "$(echo "$t"/x/wezterm-pinned-*)"
+    fetch_install "$1" "$2"
     ;;
   receive) # FORMAT(xz|tar) [SHA256]: bundle on stdin
     lock; t=$(tmpdir); trap 'rm -rf "$t"' EXIT
@@ -148,9 +185,12 @@ case $mode in
     fi
     install_dir "$(echo "$t"/x/wezterm-pinned-*)"
     ;;
-  proxy|cli) # VERSION PKGVER [cli args]
-    v=$1 pv=$2; shift 2
-    p=$(find_wezterm "$v" "$pv") || { err "wezterm $v is not installed on this host"; exit 86; }
+  proxy|cli) # VERSION PKGVER SOURCE [cli args]; SOURCE empty: no installing here
+    v=$1 pv=$2 src=$3; shift 3
+    if ! p=$(find_wezterm "$v" "$pv"); then
+      [[ -n $src ]] && auto_install "$v" "$pv" "$src" && p=$(find_wezterm "$v" "$pv") \
+        || { err "wezterm $v is not installed on this host"; exit 86; }
+    fi
     check_mux "$v"
     if [[ $mode == proxy ]]; then exec "$p" cli --prefer-mux proxy; fi
     exec "$p" cli --prefer-mux "$@"
@@ -291,10 +331,10 @@ connect() {
     ensure
     mkdir -p "$(dirname "$s")"; echo "$VERSION" > "$s"
   fi
-  $SSH -T "$HOST" "$(remote_cmd "$mode" "$VERSION" "$PKGVER" "$@")" || rc=$?
+  $SSH -T "$HOST" "$(remote_cmd "$mode" "$VERSION" "$PKGVER" "" "$@")" || rc=$?
   if ((rc == 86)); then
     rm -f "$s"
-    if [[ $mode == cli ]]; then ensure; echo "$VERSION" > "$s"; exec $SSH -T "$HOST" "$(remote_cmd cli "$VERSION" "$PKGVER" "$@")"; fi
+    if [[ $mode == cli ]]; then ensure; echo "$VERSION" > "$s"; exec $SSH -T "$HOST" "$(remote_cmd cli "$VERSION" "$PKGVER" "" "$@")"; fi
     msg "the server install disappeared; reconnect to reinstall it"
   fi
   exit "$rc"

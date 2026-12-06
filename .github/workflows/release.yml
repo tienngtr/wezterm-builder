@@ -91,8 +91,31 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  build-windows:
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch upstream source
+        run: bash scripts/fetch-source.sh "${{ needs.plan.outputs.upstream_commit }}" "$(cygpath -u "$RUNNER_TEMP")/src"
+      - name: Build and package
+        env:
+          REVISION: ${{ needs.plan.outputs.revision }}
+          BUILD_IMAGE: windows-2025
+        run: bash scripts/build-windows.sh "$(cygpath -u "$RUNNER_TEMP")/src" "$(cygpath -u "$RUNNER_TEMP")/out"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-windows
+          path: ${{ runner.temp }}/out/packages/*
+          if-no-files-found: error
+          retention-days: 14
+
   assemble:
-    needs: [plan, build]
+    needs: [plan, build, build-windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -133,8 +156,15 @@ jobs:
           path: dist
       - run: bash tests/run.sh ${{ matrix.suite }} dist/assets
 
+  test-windows:
+    needs: assemble
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/windows-test.yml
+
   publish:
-    needs: [plan, test]
+    needs: [plan, test, test-windows]
     if: inputs.publish
     runs-on: ubuntu-24.04
     permissions:

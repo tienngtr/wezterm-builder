@@ -29,9 +29,10 @@ EOF
 cat > "$dir/README.txt" <<EOF
 wezterm-pinned $id (portable, rootless)
 
-Install (no root; writes only ~/.local/share/wezterm-portable):
+Install (no root; writes only ~/.wezterm-client for the Arch bundle,
+~/.wezterm-server for the Ubuntu bundle; override with WEZTERM_PORTABLE_ROOT):
     ./wezterm-portable install
-Manager after install:  ~/.local/share/wezterm-portable/current/wezterm-portable
+Manager after install:  <that directory>/current/wezterm-portable
     fetch | rollback | list | status | path | uninstall
 Optional PATH/terminfo/completion/desktop links:  wezterm-portable integrate
 
