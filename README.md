@@ -57,6 +57,17 @@ sha256sum -c --ignore-missing SHA256SUMS
 **pacman package** (replaces `extra/wezterm` if installed):
 `sudo pacman -U wezterm-pinned-*.pkg.tar.zst`.
 
+Compared with Arch's own `extra/wezterm`, apart from the upstream commit it is
+built from:
+* added: `wezterm-remote` and `/usr/share/doc/wezterm-pinned/BUILDINFO.json`;
+* missing: the Nautilus "Open in WezTerm" extension and the upstream README;
+* package name `wezterm-pinned` (`provides`/`conflicts` `wezterm`, so packages
+  depending on `wezterm` are satisfied; `pacman -Q wezterm` does not find it);
+* dependencies: any font (`ttf-font`) instead of `ttf-jetbrains-mono` and
+  `ttf-roboto`; libssh2 and zstd are built in. Same binaries, completions,
+  desktop entry and `/etc/profile.d/wezterm.sh`; both builds keep the built-in
+  fonts and the `distro-defaults` feature.
+
 **AppImage**: `chmod +x wezterm-pinned-*.AppImage` and run it (`./wezterm-pinned-*.AppImage`
 starts the GUI; any `wezterm` subcommand works, e.g. `… cli list`).
 * Needs `fuse3` (or run with `--appimage-extract-and-run`), Mesa/GPU drivers,
@@ -195,6 +206,73 @@ config.ssh_domains = {
   },
 }
 ```
+
+## Using WezTerm
+
+### Connecting from inside the GUI
+
+Every configured domain (`unix_domains` on Arch, `ssh_domains` on Windows) can
+be attached without the command line:
+* Command palette (`Ctrl+Shift+P`): **Attach Domain myserver** (and **Detach
+  Domain**). The remote tabs open next to the local ones.
+* Right-click the **+** (new tab) button: the launcher lists the domains.
+* A key: `config.keys = { { key = 'm', mods = 'CTRL|SHIFT', action = wezterm.action.AttachDomain 'myserver' } }`.
+* Straight into the server on start: `config.default_gui_startup_args = { 'connect', 'myserver' }`,
+  or a desktop entry/shortcut running `wezterm connect myserver`.
+
+Only servers in the config are offered; there is no prompt for an arbitrary host.
+
+### Working from another machine
+
+The sessions live on the server; any client of the **same upstream version**
+can attach (several at once). Without installing anything:
+* Linux x86-64 with a current distro (the AppImage needs a glibc at least as
+  new as Arch's at build time): the AppImage plus its portable config folder
+  `<name>.AppImage.config/wezterm/wezterm.lua`, e.g. on a USB stick.
+* Windows: the [portable zip](#windows-client-portable-no-installation).
+* Anything else with only `ssh`: no interactive attach. `wezterm cli list`,
+  `get-text --pane-id N`, `send-text` and `spawn` work on the server
+  (`~/.wezterm-server/current/bin/wezterm cli …`).
+
+Afterwards, delete `~/.cache/wezterm` and `~/.cache/wezterm-remote` (Linux) or
+the two folders listed in the Windows section to leave no trace.
+
+### Fonts
+
+Fonts are rendered by the client; configure them in the client's
+`wezterm.lua` (the server needs nothing):
+
+```lua
+config.font = wezterm.font 'Fira Code'               -- an installed family
+config.font_size = 12.0
+config.font = wezterm.font_with_fallback { 'Fira Code', 'Noto Sans CJK JP' }
+config.font = wezterm.font('JetBrains Mono', { weight = 'Medium' })
+config.harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' }  -- no ligatures
+```
+
+* `wezterm ls-fonts --list-system` lists the families WezTerm sees;
+  `wezterm ls-fonts` shows which font each glyph comes from.
+* Install fonts as usual (`pacman -S ttf-…`, `~/.local/share/fonts`, or
+  Windows font install). The config reloads on save.
+* Missing fonts fall back to the built-in JetBrains Mono; Nerd Font symbols and
+  Noto emoji are always available as built-in fallbacks.
+
+### Scrollback, search and full-screen programs
+
+* WezTerm's own scrollback: `Shift+PageUp`/`Shift+PageDown`, the mouse wheel,
+  or `Shift`+wheel while a program captures the mouse. Lines are cached on the
+  client, so this is fast even over a slow link.
+* Search: `Ctrl+Shift+F`. Keyboard selection/copy: copy mode, `Ctrl+Shift+X`.
+* Programs that redraw in place or use the alternate screen (editors,
+  `htop`, coding agents such as Claude Code) scroll their own history: every
+  wheel step goes to the remote program and the redrawn screen comes back, so
+  it costs a network round trip per step. Their output in WezTerm's scrollback
+  is often garbled (leftovers of redraws). This is the same in tmux and
+  Zellij; WezTerm has no advantage there. For long agent output, prefer the
+  program's own scrolling or read it from a file with `less` on the server.
+* Typing over high latency: WezTerm can predict your input locally before the
+  server answers (`local_echo_threshold_ms` on the domain); tmux and Zellij
+  have no equivalent.
 
 ## Install the server by hand (optional)
 
