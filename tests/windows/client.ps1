@@ -12,7 +12,10 @@
 #     and %LOCALAPPDATA%\wezterm, and deleting those (README.txt) works
 param(
   [Parameter(Mandatory)] [string] $Assets,
-  [string] $Distro = 'Ubuntu-24.04'
+  [string] $Distro = 'Ubuntu-24.04',
+  # Renderer for the GPU-less runner: 'angle' (EGL via the bundled ANGLE on Direct3D 11/WARP)
+  # or 'webgpu' (Direct3D 12 fallback adapter). Windows' own OpenGL is 1.1 there.
+  [ValidateSet('angle', 'webgpu')] [string] $Render = 'angle'
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -87,14 +90,16 @@ local wezterm = require 'wezterm'
 local remote = dofile(wezterm.executable_dir .. '/wezterm_remote.lua')
 local config = wezterm.config_builder()
 config.check_for_updates = false
--- The runner has no GPU (Windows' own OpenGL is 1.1): CPU rendering via the zip's Mesa.
-config.front_end = 'Software'
+RENDER
 config.ssh_domains = {
   remote.ssh_domain('srv', { remote_address = '127.0.0.1:2222', username = 'tester',
                              assets = 'http://127.0.0.1:8000' }),
 }
 return config
-'@ | Set-Content -Encoding utf8NoBOM (Join-Path $dir 'wezterm.lua')
+'@ -replace 'RENDER', $(if ($Render -eq 'angle') { "config.prefer_egl = true" } else { "config.front_end = 'WebGpu'`nconfig.webgpu_force_fallback_adapter = true" }) |
+  Set-Content -Encoding utf8NoBOM (Join-Path $dir 'wezterm.lua')
+Write-Host "renderer: $Render"
+Get-Content (Join-Path $dir 'wezterm.lua') | Write-Host
 
 # ------------------------------------------------------------------ 3. GUI
 $env:WEZTERM_LOG = 'info'

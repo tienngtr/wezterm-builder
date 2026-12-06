@@ -9,12 +9,17 @@ on:
   workflow_call:
     inputs:
       run_id: { type: string, default: "" }
+      render: { type: string, default: angle }
   workflow_dispatch:
     inputs:
       run_id:
         description: ID of a release workflow run whose release-set artifact is tested
         type: string
         required: true
+      render:
+        description: Renderer on the GPU-less runner (angle or webgpu)
+        type: string
+        default: angle
 
 permissions:
   contents: read
@@ -44,4 +49,4 @@ jobs:
           additional-packages: openssh-server openssh-client curl ca-certificates xz-utils python3 procps
       - name: Windows client against an Ubuntu 24.04 server in WSL
         shell: pwsh
-        run: ./tests/windows/client.ps1 -Assets dist/assets -Distro Ubuntu-24.04
+        run: ./tests/windows/client.ps1 -Assets dist/assets -Distro Ubuntu-24.04 -Render ${{ inputs.render }}
