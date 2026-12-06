@@ -110,8 +110,12 @@ the Arch client (`wezterm-remote` can upload) or a manual install. Options:
 `username`, `dir`, `assets`, `domain` (extra SshDomain fields); see the file.
 
 On a VM or machine without a GPU driver, WezTerm may refuse to start with
-"The OpenGL implementation is too old"; add `config.front_end = 'Software'`
-(CPU rendering with the Mesa copy in the zip; automatic under Remote Desktop).
+"The OpenGL implementation is too old" (Windows' own OpenGL is 1.1 there).
+Add `config.prefer_egl = true` (OpenGL through the bundled ANGLE on Direct3D,
+which falls back to Windows' software renderer), or
+`config.front_end = 'WebGpu'` with `config.webgpu_force_fallback_adapter = true`.
+Both are tested on a GPU-less Windows runner; `front_end = 'Software'` does
+not help in this build (the system `opengl32.dll` is already loaded).
 
 Files written outside the folder (delete them to leave no trace):
 `%USERPROFILE%\.local\share\wezterm` (logs, the GUI's socket) and

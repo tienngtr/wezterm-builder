@@ -77,8 +77,9 @@ config.ssh_domains = {
 }
 
 -- Only if it fails with "The OpenGL implementation is too old" (VMs and machines
--- without a GPU driver): render on the CPU with the bundled Mesa.
--- config.front_end = 'Software'
+-- without a GPU driver): OpenGL through the bundled ANGLE (Direct3D, software
+-- fallback included).
+-- config.prefer_egl = true
 
 -- Optional: open the remote session directly when starting wezterm-gui.exe
 -- config.default_gui_startup_args = { 'connect', 'myserver' }

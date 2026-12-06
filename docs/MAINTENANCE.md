@@ -86,7 +86,7 @@ Use `force_rebuild` to rebuild manually from this workflow.
 | `ubuntu-portable` | as `arch-portable`, headless |
 | `arch-appimage` | only the AppImage's declared host deps (no libgit2); runs via FUSE (falls back to extract-and-run where the container forbids FUSE, reported as SKIP); binaries resolve, libgit2/OpenSSL from the image; GUI smoke; portable config used; `wezterm-remote` on the panes' PATH; no AppImage variables leak into panes; writes nothing in `$HOME` except `~/.cache/wezterm` |
 | `e2e-auto` | Ubuntu server without WezTerm; Arch client with `wezterm-remote`: first connect installs (downloaded on the server), remote pane, later connects silent, GUI via `unix_domains.proxy_command`, server footprint limited to `~/.wezterm-server`, `~/.cache/wezterm`, `/run/user`; a mux server of another version is reported and left running; upload fallback; uninstall restores the server home |
-| `windows` (`windows-test.yml`, Windows runner) | portable zip runs unpacked (no installation); versions; Ubuntu 24.04 sshd in WSL without WezTerm; GUI connects through `wezterm_remote.lua`'s SSH domain: the server installs the matching version by itself (from a local mirror), input typed through the GUI reaches the remote shell and output comes back; GUI exit keeps the session; a second connect re-attaches the same pane without reinstalling; files written on Windows limited to the folder, `%USERPROFILE%\.local\share\wezterm`, `%LOCALAPPDATA%\wezterm` |
+| `windows` (`windows-test.yml`, Windows runner, once with ANGLE and once with WebGpu since the runner has no GPU) | portable zip runs unpacked (no installation); versions; Ubuntu 24.04 sshd in WSL without WezTerm; GUI connects through `wezterm_remote.lua`'s SSH domain: the server installs the matching version by itself (from a local mirror), input typed through the GUI reaches the remote shell and output comes back; GUI exit keeps the session; a second connect re-attaches the same pane without reinstalling; files written on Windows limited to the folder, `%USERPROFILE%\.local\share\wezterm`, `%LOCALAPPDATA%\wezterm` |
 | `ubuntu-logind` | (Podman, not in CI) systemd/logind/sshd as on a real server: the mux server and its `/run/user` socket survive logout without linger |
 | `e2e-native` / `e2e-portable` | Ubuntu sshd container with the deb / rootless bundle; Arch client: version equality, remote pane via mux protocol over SSH, command execution, disconnect, reconnect to the same pane/shell PID/scrollback, then the GUI (`wezterm connect`, SSH domain) attaches the existing remote pane, drives it, disconnects, session persists |
 
@@ -141,8 +141,12 @@ Run locally (Docker or Podman): `DOCKER=podman tests/run.sh e2e-native <dir-with
 
 * x86-64 only. Windows: portable zip only (no installer, no winget). macOS is
   not built.
-* The Windows GUI test runs on a runner without a GPU; real GPUs, password
-  authentication and the Windows ssh-agent are not exercised.
+* The Windows GUI test runs on a runner without a GPU, so it renders with
+  `prefer_egl = true` (ANGLE) and with WebGpu's fallback adapter; the default
+  WGL/OpenGL path on real GPUs, password authentication and the Windows
+  ssh-agent are not exercised. `front_end = 'Software'` does not work in this
+  build (`wezterm-gui.exe` imports the system `opengl32.dll`, so the zip's
+  `mesa\opengl32.dll` is never loaded).
 * GUI tests use Xvfb with Mesa software rendering; Wayland and real GPUs are
   not exercised.
 * The weekly check only covers Arch. Ubuntu 24.04 is a stable release; run
