@@ -18,6 +18,7 @@ case $1 in
       cli get-text --pane-id "$p" | grep -q -- "$2" && exit 0
     done
     exit 1 ;;
+  panes) cli list --format json | grep -c '"pane_id"' ;;
   stop) pkill -u "$USER" -f '[w]ezterm-mux-server' || true ;;
   home) find ~ -mindepth 1 -maxdepth 2 -not -path '*/.ssh*' -not -name .bash_history | sort ;;
   *) echo "unknown command $1" >&2; exit 2 ;;

@@ -129,16 +129,18 @@ function GuiPaneWith($sock, $mark) {
 $nl = [string][char]10
 
 $gui = Start-Gui
-$sock = $null; $pane = $null
+$sock = $null; $panes = @()
+# Done when the server has a pane (installed + mux server running) and the GUI shows panes.
 $ok = WaitUntil 240 {
   if ($gui.HasExited) { return $true }
   $script:sock = GuiSock $gui
   if (-not $script:sock) { return $false }
-  $ps = @(GuiPanes $script:sock)
-  if ($ps.Count -ge 1 -and $ps[0]) { $script:pane = $ps[0].pane_id; return $true }
-  return $false
+  $script:panes = @(GuiPanes $script:sock | Where-Object { $_ } | ForEach-Object { $_.pane_id })
+  if ($script:panes.Count -lt 1) { return $false }
+  $c = (Srv panes 2>$null | Out-String).Trim()
+  return ($c -match '^\d+$' -and [int]$c -ge 1)
 }
-if ($gui.HasExited -or $null -eq $pane) { Fail "GUI did not open a remote pane (exited: $($gui.HasExited))" }
+if ($gui.HasExited -or $panes.Count -lt 1) { Fail "GUI did not open a remote pane (exited: $($gui.HasExited))" }
 $versions = @(Srv versions)
 if ($versions.Count -ne 1 -or $versions[0] -notlike "$($info.package_version -replace '-\d+$','')-*-ubuntu24.04") {
   Fail "server install: '$($versions -join ', ')'"
@@ -147,7 +149,8 @@ $sv = (Srv version | Out-String).Trim()
 if ($sv -ne "wezterm $expected") { Fail "server wezterm: '$sv'" }
 Pass "first connect installed $($versions[0]) on the server (downloaded by the server)"
 
-GuiCli $sock send-text --pane-id $pane --no-paste ('echo VIA_WIN_GUI_1 PID=$$' + $nl)
+Write-Host "GUI panes: $($panes -join ', ')"
+foreach ($p in $panes) { GuiCli $sock send-text --pane-id $p --no-paste ('echo VIA_WIN_GUI_1 PID=$$' + $nl) }
 if (-not (WaitUntil 30 { $null = Srv has-text 'VIA_WIN_GUI_1'; $LASTEXITCODE -eq 0 })) { Fail 'input typed via the GUI did not reach the remote shell' }
 if (-not (WaitUntil 30 { $null -ne (GuiPaneWith $sock 'VIA_WIN_GUI_1 PID=') })) { Fail 'GUI does not show the remote output' }
 Pass 'GUI drove a remote pane over the SSH domain (input and output)'
